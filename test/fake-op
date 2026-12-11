@@ -1,0 +1,67 @@
+#!/bin/bash
+# Stand-in for the 1Password CLI, used only by the tests. Fixture data, no real vault.
+# Error texts follow op 2.43.0. FAKE_OP_ITEMS names another list of items.
+here="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$here/fake-op.log"
+
+# FAKE_OP_SHY=1: like op on recent macOS, it sees no account until it is told to ask the app.
+if [ "${FAKE_OP_SHY:-}" = "1" ] && [ "${OP_BIOMETRIC_UNLOCK_ENABLED:-}" != "true" ]; then
+  echo "[ERROR] 2026/12/11 01:18:19 No accounts configured for use with 1Password CLI." >&2
+  exit 1
+fi
+
+secret_for() {
+  case "$1" in
+    srv1aaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'S3cr3t-prod-db!' ;;
+    gh1aaaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'gh-login-pw' ;;
+    mac1aaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'mac-login-pw' ;;
+    db1aaaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'pg-app-rw-pw' ;;
+    key1aaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'key-pass-123' ;;
+    *) return 1 ;;
+  esac
+}
+
+username_for() {
+  case "$1" in
+    srv1aaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'deploy' ;;
+    db1aaaaaaaaaaaaaaaaaaaaaaa) printf '%s' 'app_rw' ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ "$1" = "item" ] && [ "$2" = "list" ]; then
+  cat "${FAKE_OP_ITEMS:-$here/items.json}"
+  exit 0
+fi
+
+if [ "$1" = "read" ]; then
+  ref=""
+  for a in "$@"; do case "$a" in op://*) ref="$a" ;; esac; done
+  item="$(printf '%s' "$ref" | cut -d/ -f4)"
+  field="$(printf '%s' "$ref" | cut -d/ -f5)"
+  if [ "$field" = "password" ] && secret_for "$item"; then exit 0; fi
+  if [ "$field" = "username" ] && username_for "$item"; then exit 0; fi
+  echo "[ERROR] 2026/12/10 17:00:00 could not read secret '$ref': '$field' isn't a field in the \"fixture\" item" >&2
+  exit 1
+fi
+
+if [ "$1" = "item" ] && [ "$2" = "get" ]; then
+  item="$3"
+  case " $* " in
+    *" --otp "*)
+      if [ "$item" = "gh1aaaaaaaaaaaaaaaaaaaaaaa" ]; then echo "123456"; exit 0; fi
+      echo "[ERROR] 2026/12/10 17:00:00 item \"fixture\" doesn't contain any OTP-type fields" >&2
+      exit 1 ;;
+    *" --format json "*)
+      if [ "$item" = "api1aaaaaaaaaaaaaaaaaaaaaa" ]; then
+        echo '{"id":"api1aaaaaaaaaaaaaaaaaaaaaa","title":"Deploy token","category":"API_CREDENTIAL","fields":[{"id":"notesPlain","type":"STRING","purpose":"NOTES","label":"notesPlain"},{"id":"credential","type":"CONCEALED","label":"credential","value":"tok-live-123"}]}'
+        exit 0
+      fi ;;
+  esac
+  echo "[ERROR] 2026/12/10 17:00:00 unexpected item get" >&2
+  exit 1
+fi
+
+if [ "$1" = "signout" ]; then exit 0; fi
+echo "[ERROR] 2026/12/10 17:00:00 fake-op: unsupported: $*" >&2
+exit 2

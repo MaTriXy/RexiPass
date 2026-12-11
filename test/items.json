@@ -1,0 +1,8 @@
+[
+  {"id":"gh1aaaaaaaaaaaaaaaaaaaaaaa","title":"GitHub","version":3,"vault":{"id":"vaultaaaaaaaaaaaaaaaaaaaa","name":"Private"},"category":"LOGIN","additional_information":"octo","urls":[{"label":"website","primary":true,"href":"https://github.com/login"}]},
+  {"id":"srv1aaaaaaaaaaaaaaaaaaaaaa","title":"Production DB host","version":1,"vault":{"id":"vaultaaaaaaaaaaaaaaaaaaaa","name":"Private"},"category":"SERVER","additional_information":"deploy","urls":[{"primary":true,"href":"ssh://prod-db.example.com"}],"tags":["rex"]},
+  {"id":"mac1aaaaaaaaaaaaaaaaaaaaaa","title":"MacBook login","version":1,"vault":{"id":"vaultaaaaaaaaaaaaaaaaaaaa","name":"Private"},"category":"PASSWORD","additional_information":"localuser"},
+  {"id":"db1aaaaaaaaaaaaaaaaaaaaaaa","title":"Staging Postgres","version":2,"vault":{"id":"vaultbbbbbbbbbbbbbbbbbbbb","name":"Work"},"category":"DATABASE","additional_information":"app_rw","urls":[{"primary":true,"href":"postgres://db1.staging.internal:5432"}]},
+  {"id":"api1aaaaaaaaaaaaaaaaaaaaaa","title":"Deploy token","version":1,"vault":{"id":"vaultbbbbbbbbbbbbbbbbbbbb","name":"Work"},"category":"API_CREDENTIAL"},
+  {"id":"zzz1aaaaaaaaaaaaaaaaaaaaaa","title":"Zebra forum","version":1,"vault":{"id":"vaultaaaaaaaaaaaaaaaaaaaa","name":"Private"},"category":"LOGIN","additional_information":"deploy","urls":[{"primary":true,"href":"https://zebra.example.org"}]}
+]
