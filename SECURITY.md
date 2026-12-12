@@ -1,40 +1,30 @@
 # Security
 
-This add-on types secrets into terminals, so reports about it are welcome and taken seriously.
+## Private reports
 
-## Reporting a problem
+Use **Security → Report a vulnerability** on GitHub when available. If the button is missing,
+open an issue asking the maintainer to enable private reporting. Keep the details private.
+Use made-up data and include the Rex server, macOS and CLI versions. Never include actual
+credentials, vault data, screenshots of the picker or private hostnames.
 
-Please report privately, not in a public issue: open the repository's **Security** tab and use
-**Report a vulnerability**. Say what you did, what was typed or shown, and which versions of Rex,
-macOS and the 1Password CLI you use. Please leave real passwords, item names and host names out
-of the report.
+## What to report
 
-This is a spare-time project: expect a first answer within about a week.
+Please report unexpected writes, duplicate fills, incorrect account or host selection,
+secrets in plugin output or state, and failures of the prompt checks or sign-out logic.
+Describe what the picker displayed and whether you chose an item manually.
 
-## What counts
+## Trust and limitations
 
-- A secret typed into a program other than the one the list title named, or typed where it is
-  shown on screen, at a prompt that was **not** marked `Can't verify this prompt`.
-- An item preselected (typed on one Return) for a host or user it is not saved for.
-- A secret reaching anything but the terminal: a file, the clipboard, a log, a command line, an
-  environment variable, an error message.
-- A way to make the plugin type without the 1Password approval when `lock_after_fill` is on.
-- Text printed by a remote host or a program in the pane that changes what is preselected.
-
-## What is known and accepted
-
-These are described in the README and are not treated as vulnerabilities on their own:
-
-- Inside an ssh session, tmux, screen or mosh nothing can be verified. The list title says so,
-  and what you pick is typed as it is.
-- Any program that runs as you and can reach the Rex server can start the action and answer its
-  list. 1Password's approval is the barrier, which is why `lock_after_fill` is on by default.
-  With `lock_after_fill = false` an approval stays valid for 1Password's own time limit.
-- `allow_cli` is a guard against accidents, not a lock.
-- At `ssh-add`, an item named after the key file is preselected when it is the only such item.
-- The file with remembered choices holds item ids and prompt descriptions (service, user, host),
-  no secrets.
+- The plugin assumes trusted local software and Rex clients. Programs with access to the Rex
+  server can choose a pane, invoke actions and answer the picker. Clients can see item metadata.
+- CLI authorization may already exist or remain active during selection, after an interruption,
+  or after failed sign-out. Lock 1Password if in doubt.
+- Process names, visible text and SSH settings are hints. They cannot authenticate a remote
+  service or guarantee that the terminal still has the same reader at the instant of writing.
+  A manual selection can be visible or logged by the recipient.
+- The plugin may read the whole selected item to resolve a missing password field. The state
+  file stores item IDs and identifying prompt details. See [security notes](README.md#security-notes).
 
 ## Supported versions
 
-Only the latest release gets fixes.
+Before the first release, fixes target the main branch.

@@ -1,9 +1,11 @@
 # Tests
 
 The tests run inside Rex's own Lua (`rex do`), so Rex has to be installed and its server
-running. They were written on macOS against Rex 1.0.1.
+running. Tested on macOS with Rex server 1.0.1. Use a checkout and temporary directory
+without spaces. Install Python 3 for live and mutation tests, plus a C compiler and the
+OpenSSH tools for the SSH tests.
 
-None of them runs the real 1Password CLI: `fake-op` stands in for it, with made-up items
+The suites below use no real 1Password data. `fake-op` stands in for it, with made-up items
 (`items.json`, `items-ssh.json`).
 
 ```sh
@@ -36,7 +38,8 @@ The command palette is scripted, because a script can't open it.
 by `git`), the real `ssh-add` with a private agent, and stand-ins for an ssh client inside a
 session and for tmux. `ssh-fixture.sh` builds the setup in a temporary folder: host and client
 keys, config files, and an `sshd` that the ssh client starts as its own child process (`sshd
--i`). Nothing listens on the network, and your own ssh keys, config and agent are not used. It
+-i`). The fixture opens no listening port. Its SSH client uses temporary keys and config.
+The plugin may evaluate your default SSH config through `ssh -G` for simulated sessions. It
 needs a C compiler (`cc`) for `fake-session.c`.
 
 **`mutate.py`** checks the tests themselves. It breaks one rule of `op_fill.lua` at a time in a
@@ -52,10 +55,9 @@ starts it:
 rex do test/op-check.lua
 ```
 
-1Password asks you to approve once. The check reads no passwords and prints no titles, user
+Approve the first request. Ignore any second request during the sign-out check. The check reads no passwords and prints no titles, user
 names or addresses: it counts vaults and items, times the calls, and checks that signing out
-really ends the approval. It is the thing to run, and to paste into an issue, when the plugin
-says that 1Password is not connected.
+really ends the approval. Review diagnostic output for identifying details before sharing it.
 
 ## Adding a rule
 

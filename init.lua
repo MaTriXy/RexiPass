@@ -1,3 +1,4 @@
+-- Copyright 2026 Yossi Elkrief (MaTriXy)
 -- SPDX-License-Identifier: Apache-2.0
 -- Lets this repository be used as a folder next to Rex's own init.lua:
 --

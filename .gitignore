@@ -1,8 +1,5 @@
 # files the tests leave behind when a run is interrupted
-test/state.tmp.json
-test/state.unit.tmp.json
 test/*.tmp.json
 test/*.tmp.json.tmp
 test/fake-op.log
-test/mutants/
 .DS_Store

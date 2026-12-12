@@ -3,9 +3,9 @@
 Fill passwords from 1Password at terminal prompts in [Rex](https://www.superlogical.com/rex/docs).
 
 At a password prompt (`sudo`, `ssh`, `psql`, `mysql`, `docker login`, `su`, `ssh-add`, ...) press
-**ctrl+cmd+p**. A list of your 1Password items opens in Rex's command palette. When exactly one
-item is saved for the host and user that are asking, it is on the first row, so **Return** types
-it. Otherwise you type a few letters to search, pick an item, and it is typed into the prompt.
+**ctrl+cmd+p**. Approve the 1Password request if prompted. Check the program, host and user in
+the list title. **Return** fills the selected item. If the first row is a notice, type to search
+or use the arrow keys to choose an item. Escape cancels.
 
 ```
  Type password for ssh deploy@prod-db.example.com
@@ -16,22 +16,28 @@ it. Otherwise you type a few letters to search, pick an item, and it is typed in
  ...
 ```
 
-The password goes from the 1Password CLI straight to the terminal. It is never put on the
-clipboard, on a command line, in an environment variable or in a file.
+The plugin sends the selected value to the terminal without using the clipboard.
+**Use it only in trusted sessions.** Other programs with access to Rex can start the action
+and answer the picker. Read the [security notes](#security-notes) before using real credentials.
 
-> **Status: early release (0.1).** Try it on a login that does not matter first, and please
-> [report](https://github.com/MaTriXy/rex-1password/issues) anything odd. This is a community add-on: it is not made, endorsed or
-> supported by 1Password or by Superlogical.
+**0.1.0 is unreleased.** Try a disposable login first. Report ordinary bugs in
+[Issues](https://github.com/MaTriXy/rex-1password/issues) and security problems
+[privately](SECURITY.md).
 
 ## What you need
 
-- macOS, with [Rex](https://www.superlogical.com/rex/docs/installation) 1.0.1 or later.
-- The 1Password app, and the 1Password command-line tool: `brew install 1password-cli`.
-- In 1Password: **Settings > Developer > Integrate with 1Password CLI** turned on.
+- macOS and [Rex](https://www.superlogical.com/rex/docs/installation). Tested with Rex server
+  1.0.1. Run `rex whoami --json` in a Rex terminal and look for `rex_version`. The app's version may differ.
+- The 1Password app and [1Password CLI](https://developer.1password.com/docs/cli/get-started/).
+  Use the linked installer or run `brew install 1password-cli`.
+- In 1Password, enable **Settings > Developer > Integrate with 1Password CLI**.
 
 ## Install
 
-Rex loads Lua files that sit next to its `init.lua`. Use **one** of these two ways.
+Run the commands below in a Rex terminal. Back up an existing plugin before replacing it.
+The examples use the default configuration directory. If you set `REX_CONFIG` or
+`XDG_CONFIG_HOME`, run `rex config check` to find your active file and place the plugin beside it.
+Choose one installation method.
 
 As a folder (updates with `git pull`):
 
@@ -53,43 +59,36 @@ Then add this line to `~/.config/rex/init.lua` (create the file if you have none
 require("op_fill").setup{}
 ```
 
-and load it:
+See [examples/init.lua](examples/init.lua) for optional settings. Check and load the config.
 
 ```sh
-rex config reload
+rex config check && rex config reload
+rex keymap | grep op_fill
 ```
 
-`rex config check` shows mistakes in the config file, and `rex keymap` shows the shortcut once it
-is loaded. If you install both ways at once, the single file is the one Rex loads.
+For updates, run `git -C ~/.config/rex/op_fill pull --ff-only` for a folder installation or repeat
+the single-file download. Check and reload again. If both copies exist, the single file wins.
 
 ## Use
 
-Press **ctrl+cmd+p** in the terminal that is asking, or pick **1Password: Fill Password…** in
-the command palette. 1Password asks you to approve (Touch ID or your password), then the list
-opens.
+Use **ctrl+cmd+p** or **1Password: Fill Password…** in the command palette. While a fill is
+in progress, repeated invocations are ignored across panes. A timeout that interrupts Rex may
+leave the action busy for up to six minutes. Reloading the config resets this guard.
 
-The title of the list says what will be typed and for whom, for example
-`Type password for ssh deploy@prod-db.example.com`.
-
-**The first row** is one of two things:
-
-- **An item**, marked `match` or `last used`. Return types it. This happens only when it is a
-  sure thing: exactly one of your items is saved for the host that is asking (its address or its
-  title names that host, and it is not saved under another user name), or you picked that item
-  for this same prompt before.
-- **A notice** that says why nothing is preselected, such as `No sure match for
-  prod-db.example.com` or `More than one saved item fits this prompt`. Return on the notice types
-  nothing. Type to search, or move down, and pick an item yourself.
-
-Besides passwords it fills **one-time codes** (at prompts such as `Verification code:`) and
-**usernames** (at prompts such as `Username for 'https://github.com':`).
-
-After a wrong password, when the program asks again, the item you just used is marked `just
-tried`, is no longer preselected, and is forgotten as the remembered choice for that prompt.
-
-To make an item the sure match for a server, give it the server's address as a website in
-1Password (`ssh://prod-db.example.com` or just `prod-db.example.com`), or put the full host name
-in its title.
+- **Match** means a saved address or full host name fits the current prompt. Include the port
+  in the saved URL for nonstandard ports, for example `ssh://prod-db.example.com:2222`.
+  A short SSH name in a title alone is insufficient. A conflicting login username, including
+  an email address, prevents a match. Other item types may omit the username.
+- **Last used** means you chose this item before. The plugin records a choice after writing it,
+  before it knows whether login succeeded. A unique matching item takes priority over an
+  unrelated previous choice. If the plugin recognizes a rejection on a subsequent prompt,
+  it forgets that choice and marks it `just tried`. Recognition depends on the output and timing.
+- **A notice** means Return on that row does nothing. Check the destination before selecting.
+  Loopback addresses such as `localhost` always need a manual choice. At a hidden prompt without
+  a host, a previous choice can help order the list without being preselected.
+- The plugin also recognizes **one-time codes** and **usernames** at prompts such as
+  `Verification code:` and `Username for 'https://github.com':`. Prompt recognition is heuristic.
+  Check the field named in the title before you fill it.
 
 ## Options
 
@@ -97,77 +96,66 @@ Pass them to `setup`, for example `require("op_fill").setup{ tag = "terminal" }`
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `key` | `"ctrl+cmd+p"` | The shortcut. `false` binds no key; the action stays in the command palette. |
+| `key` | `"ctrl+cmd+p"` | The shortcut. `false` binds no key. The action stays in the command palette. |
 | `vault` | none | Only offer items from this vault. |
 | `tag` | none | Only offer items that carry this tag. |
 | `categories` | `"Login,Password,Server,Database,API Credential"` | The kinds of item on offer. Items of other kinds are not listed. |
 | `account` | none | Which 1Password account to use, when you have more than one (passed to `op` as `--account`). |
 | `press_enter` | `true` | Press Return after typing. |
-| `remember` | `true` | Remember which item you picked for a prompt (see "What is stored"). |
-| `lock_after_fill` | `true` | End the 1Password CLI session after every use, so each fill needs a fresh approval. With `false`, one approval lasts for 1Password's own time limit (10 minutes without use). |
+| `remember` | `true` | Remember which item you picked for a prompt (see [security notes](#security-notes)). |
+| `lock_after_fill` | `true` | Request CLI sign-out after each use. With `false`, the CLI session may stay authorized. |
 | `allow_cli` | `false` | Also allow the action to be started with a plain `rex do op_fill`. |
-| `op` | found automatically | Path of the `op` binary. |
+| `op` | auto | Checks `/opt/homebrew/bin/op`, `/usr/local/bin/op`, then `/usr/bin/op`. |
+| `ssh_config` | none | Trusted absolute path without spaces for SSH connections that explicitly use `-F`. |
 | `op_env` | none | Extra environment variables for `op`, as a table. |
 | `state_file` | `~/.config/rex/op_fill_state.json` | Where remembered choices are kept. |
 
-A misspelt option name stops the config from loading, with a message that names it.
+Unknown options stop the config from loading. Boolean options take Lua `true` or `false`.
+The default state path uses `$XDG_CONFIG_HOME/rex` when set. A custom `REX_CONFIG` does not
+move the state file.
 
 A list can show 2,000 rows. If you have more items than that, the best-fitting ones are shown
-and the list says so; set `vault` or `tag` to narrow it.
+and the list says so. Set `vault` or `tag` to narrow it.
 
 ## How it decides what to offer
 
-A prompt's words are not proof of who is asking. A server chooses the text that `ssh` shows for
-it, and inside a remote session anything can print a line that looks like a password prompt. So
-the plugin goes by **which program will receive what is typed**:
+The plugin uses terminal input mode, visible text, foreground processes and open terminal
+descriptors. It refuses ordinary shell prompts and visible password entry. It checks the
+prompt and processes again before writing. These are best-effort checks. A terminal can still
+change between the final check and the write.
 
-1. **Is the terminal waiting for hidden input?** At a shell prompt, or at a prompt that shows what
-   you type (other than a username or code prompt), nothing is offered.
-2. **Which program gets the answer?** It looks at the processes of the job in front (`ps`) and
-   at which of them have the terminal open (`lsof`). For `ssh`, the host is the one that `ssh` was
-   started for (as `ssh -G` resolves it), not the one the prompt names.
-3. **Do the prompt and that program agree?** If the prompt names a host this `ssh` does not go
-   to, you are asked first, with Cancel as the first row.
-4. **Can it tell at all?** If more than one program could receive the answer (for example
-   `ssh host pg_dump | psql`, where both read the terminal), the first row says that it can't tell,
-   and nothing is typed on one Return.
-5. **Is the same prompt still waiting?** Choosing takes time. Right before typing, the screen and
-   the programs are looked at again; if anything changed, nothing is typed.
+For SSH, the plugin uses `ssh -G` with recognized destination options. A conflict asks you
+to confirm, with Cancel first. Ambiguous processes, an unreadable destination or an SSH key
+passphrase prompt during connection require a manual choice. At `ssh-add`, a key filename can
+match an item. At a local program imitating an SSH login, the title names the receiving program
+and the claimed host does not select a password.
 
-Where it can't be sure, it says so:
+An arbitrary `-F` file is never evaluated. Use `ssh_config` only for a file you trust.
+[OpenSSH configuration](https://man.openbsd.org/ssh_config) can run commands through
+`Match exec` during lookup. The default SSH config is still evaluated unless disabled or
+replaced. Complex options, wrapper scripts and commands run as root can limit detection.
 
-- **Inside an ssh session, and inside tmux, screen or mosh**, Rex only sees the program in front.
-  The list title then starts with `Can't verify this prompt`, and what you pick is typed as it
-  is: it shows on screen if the far side is not hiding input. Inside tmux and screen nothing is
-  preselected or remembered, and there is usually one extra question, because the last line on
-  screen is the status line.
-- **A key passphrase that ssh asks for while connecting** is never typed on one Return and never
-  remembered: a server can make ssh show the same words. `ssh-add`'s own question is filled like
-  any other.
-- **Programs run by root** (`sudo ssh ...`, anything in a root shell) can't be looked into. One
-  such program alone is taken to ask for itself; next to an `ssh` you get a notice and pick by
-  hand.
+**Can't verify this prompt** means no item is preselected or remembered. This includes raw
+terminal input inside SSH, tmux, screen, mosh and some interactive tools. A manual choice may
+appear in clear text. If the screen does not resemble a prompt, expect another confirmation.
+Values beginning with `~` are refused here because SSH can interpret them as escapes.
 
 ## Security notes
 
-- **Where the secret goes.** `op` hands it to Rex, and Rex writes it to the terminal. Nothing
-  else receives it. Only titles, user names, vault names and addresses are read to build the
-  list; the one secret you pick is read after you pick it.
-- **What is stored.** With `remember` on, a small file maps a prompt (what was asked, the
-  service, the user and the host) to the id of the item you picked. It holds no secret, and it
-  is readable by your account only.
-- **Who can start it.** Any program that runs as you and can reach the Rex server (every program
-  in a pane, coding agents included) can start this action, choose the pane and claim to be a key
-  press. What such a program cannot do for you is 1Password's own approval. That is why
-  `lock_after_fill` is on by default: every fill then needs a fresh approval. Turn it off only
-  if nothing you don't trust runs in your panes.
-- **What is typed.** One line. A value with control characters in it, or one longer than a
-  terminal line takes, is refused.
-- **Known limits.** At `ssh-add`, an item named after your key file is typed on one Return when
-  it is the only such item. Inside remote sessions nothing can be verified (see above). Only
-  macOS is supported: the look at the processes uses the macOS `ps` and `lsof`.
-
-Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
+- **Session access.** Programs with Rex access can claim to be a key press, select the pane
+  and answer the list. Connected Rex clients may see titles, usernames, vault names and prompt
+  details. Use trusted clients and programs. The `allow_cli` option only guards against accidental use.
+- **Approval.** CLI authorization can be reused while the picker is open or if sign-out fails.
+  The plugin requests sign-out by default and warns on failure. Lock 1Password yourself if
+  sign-out fails or a fill is interrupted. An approval is not proof of which item will be typed.
+- **Fields.** The list uses item metadata. After selection, the plugin requests the field.
+  If there is no password field, it may read the whole selected item with `--reveal`. It uses a
+  designated password or a single concealed field. With multiple candidates it refuses to guess.
+  The plugin rejects control characters and values longer than 1,000 bytes.
+- **Local data.** Remembered choices include item IDs and prompt details such as the host,
+  service, username and port. These can be sensitive. Set `remember = false` to disable reads
+  and writes, and remove the state file separately to erase previous choices. The plugin does
+  not save passwords. The receiving terminal and application control what is displayed or logged.
 
 ## Troubleshooting
 
@@ -183,18 +171,19 @@ Found a security problem? Please report it privately: see [SECURITY.md](SECURITY
   started reading, between the list and the typing. Press the key again.
 - **`op_fill is meant to be started by a person`**: the action was started with `rex do`. Set
   `allow_cli = true` if you want that.
-- **To see how 1Password behaves when Rex starts it** (reads no passwords, shows no names):
-  `rex do test/op-check.lua` from a clone of this repository.
-
-On recent versions of macOS the CLI often reports `No accounts configured` although the
-integration is on. The plugin notices that and asks the 1Password app directly; you don't need
-to do anything.
+- **CLI diagnostics** are optional. From a clone, `rex do test/op-check.lua` queries real account
+  metadata and signs out. Approve the first request only. Ignore a brief second request.
+  Review output before sharing it.
+- If the CLI reports no accounts, the plugin retries with app integration enabled unless
+  you set that option yourself. If the error persists, check the permissions shown in the picker.
 
 ## Uninstall
 
 Remove the `require("op_fill")` line from `~/.config/rex/init.lua`, delete
 `~/.config/rex/op_fill.lua` or the `~/.config/rex/op_fill` folder, delete
-`~/.config/rex/op_fill_state.json`, and run `rex config reload`.
+`~/.config/rex/op_fill_state.json`, and run `rex config reload`. Adjust paths for custom settings. This leaves the CLI and app
+integration installed for other tools. If no longer needed, disable integration in 1Password
+and uninstall the CLI with your original installer or `brew uninstall 1password-cli`.
 
 ## Development
 
@@ -216,5 +205,6 @@ See [test/README.md](test/README.md) for what each one does and needs.
 
 [Apache-2.0](LICENSE). Copyright 2026 Yossi Elkrief (MaTriXy).
 
-"1Password" and "Rex" are names of their respective owners and are used here only to say what
-this add-on works with.
+This is an independent community add-on. It is not affiliated with, endorsed by or supported by
+AgileBits Inc. (1Password) or Superlogical, Inc. (Rex). 1Password and Rex are trademarks of
+their respective owners.
