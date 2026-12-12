@@ -2,6 +2,10 @@
 
 Fill passwords from 1Password at terminal prompts in [Rex](https://www.superlogical.com/rex/docs).
 
+[![Rex launch film showing Ctrl+Cmd+P, account matching, search and password fill at an SSH prompt](docs/rex-1password-launch.gif)](https://github.com/MaTriXy/rex-1password/raw/refs/heads/main/docs/rex-1password-launch.mp4)
+
+[**Launch film with sound**](https://github.com/MaTriXy/rex-1password/raw/refs/heads/main/docs/rex-1password-launch.mp4) · 30 seconds · 1080p MP4 · 3.8 MB
+
 At a password prompt (`sudo`, `ssh`, `psql`, `mysql`, `docker login`, `su`, `ssh-add`, ...) press
 **ctrl+cmd+p**. Approve the 1Password request if prompted. Check the program, host and user in
 the list title. **Return** fills the selected item. If the first row is a notice, type to search
