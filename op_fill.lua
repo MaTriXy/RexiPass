@@ -363,6 +363,33 @@ local function scan(toks, takes_value, limit)
   return words, opts, flags
 end
 
+-- The command shown by ps loses quoting. Don't guess which
+-- of two destination settings takes effect, or resolve a tagged session without its tag.
+local function ambiguous_ssh_options(opts, transfer)
+  local direct = { F = "config", J = "proxyjump", P = transfer and "port" or "tag" }
+  if not transfer then direct.l, direct.p = "user", "port" end
+  local seen = {}
+  for _, opt in ipairs(opts) do
+    local key, value = direct[opt[1]], opt[2]
+    if opt[1] == "o" then
+      key, value = value:match("^([^=]+)=(.+)$")
+      if not key then return true end
+      key = lower(key)
+    end
+    if key == "tag" or key == "canonicalizehostname" then return true end
+    if key == "hostname" or key == "port" or key == "user" or key == "proxyjump"
+       or key == "config" or key == "hostkeyalias" then
+      if seen[key] and seen[key] ~= value then return true end
+      seen[key] = value
+    end
+  end
+  return false
+end
+
+local function conflicting_destination(out, user, port)
+  return (out.user and user and out.user ~= user) or (out.port and port and out.port ~= port)
+end
+
 -- Pulls the user and host out of the command line of the program that is asking.
 -- name is the program's file name, argline its full command line. Only the user and host are
 -- kept: a command line can hold secrets (mysql -pSECRET), so nothing else leaves this function.
@@ -394,6 +421,7 @@ function M.parse_command(name, argline)
       end
     end
     local words, opts, flags = scan(toks, "BbcDEeFIiJLlmOoPpQRSWw" .. (name == "autossh" and "M" or ""), 1)
+    if ambiguous_ssh_options(opts, false) then return {} end
     local function host_value(v)
       local _, h = M.split_url(v)
       return (h and plausible_host(h)) and h or nil
@@ -422,7 +450,6 @@ function M.parse_command(name, argline)
           if not out.hostname or out.hostname ~= lower(v) then return {} end
         end
         if k == "proxyjump" then out.jump = v end
-        if k == "canonicalizehostname" or k == "tag" then return {} end
         if k == "hostkeyalias" then out.key_alias = host_value(v) end
         -- A command given as an option has spaces in it, and ps can't show where it ends. "none"
         -- is one word and means no command: scp starts its ssh with -oRemoteCommand=none.
@@ -438,14 +465,17 @@ function M.parse_command(name, argline)
     if (name == "ssh" or name == "slogin") and (flags.n or flags.f) and not out.forward then out.no_input = true end
     if words[1] then
       local user, host = M.split_url(words[1])
+      local port = url_port(words[1])
+      if conflicting_destination(out, user, port) then return {} end
       out.user = out.user or user
       out.host = host
-      out.port = out.port or url_port(words[1])
+      out.port = out.port or port
     end
   elseif SSH_FAMILY[name] then -- scp, sftp, rsync: [user@]host:path, or a scheme://[user@]host URI
     local values = name == "sftp" and "BbcDFiJloPRSsX" or name == "scp" and "cDFiJloPSX" or "eBTfM"
     local words, opts = scan(toks, values)
     if name == "sftp" or name == "scp" then
+      if ambiguous_ssh_options(opts, true) then return {} end
       for _, opt in ipairs(opts) do
         local flag, value = opt[1], opt[2]
         if flag == "P" then out.port = value end
@@ -479,8 +509,10 @@ function M.parse_command(name, argline)
         if not host and name == "sftp" and not t:find("/", 1, true) then user, host = M.split_url(t) end
       end
       if host and plausible_host(host:lower()) then
+        local port = t:find("^%a[%w+.-]*://") and url_port(t)
+        if conflicting_destination(out, user, port) then return {} end
         out.user, out.host = out.user or user, host:lower()
-        if t:find("^%a[%w+.-]*://") then out.port = out.port or url_port(t) end
+        out.port = out.port or port
         break
       end
     end
@@ -696,6 +728,7 @@ end
 -- status line at the bottom). Then the digits on that one line may differ, and everything above it
 -- must still be the same.
 function M.same_prompt(a, b, around)
+  if (a.fg and a.fg.name) ~= (b.fg and b.fg.name) then return false end
   local function no_digits(s) return (tostring(s or ""):gsub("%d", "#")) end
   if not around then
     if not M.same_asker(a, b) then return false end
@@ -901,10 +934,26 @@ local function job_and_look(env, snap, name, remote)
   return job, look, standing
 end
 
+-- An exec can preserve the pid, prompt and descriptors. Compare the parsed targets
+-- in memory only. Never keep the full command line, which may contain a password.
+local function job_targets(job)
+  local targets = {}
+  for _, p in ipairs(job or {}) do
+    if SSH_FAMILY[p.name] or DB_CLIENTS[p.name] or p.name == "docker" or p.name == "su" then
+      local a = M.parse_command(p.name, p.args)
+      targets[#targets + 1] = table.concat({ p.pid, p.name, a.host or "", a.hostname or "",
+        a.user or "", a.port or "", a.config or "", a.jump or "", a.key_alias or "",
+        tostring(a.forward), tostring(a.no_input), table.concat(a.keys or {}, "\0") }, "\0")
+    end
+  end
+  table.sort(targets)
+  return table.concat(targets, "\0\0")
+end
+
 -- Who can get what is typed right now, as the text M.context keeps in c.standing.
 function M.standing(env, snap, ctx)
-  local _, _, standing = job_and_look(env, snap, front_name(snap.fg), server_name(ctx))
-  return standing
+  local job, _, standing = job_and_look(env, snap, front_name(snap.fg), server_name(ctx))
+  return standing, job_targets(job)
 end
 
 -- What the command line of one ssh-family program says about where it goes: the name it was given
@@ -1019,7 +1068,7 @@ function M.context(env, snap, ctx)
   -- unsure: Rex can't tell which program of the job is asking.
   local own, unsure = true, false
   if job then
-    c.standing = standing
+    c.standing, c.targets = standing, job_targets(job)
     -- Which processes make up the job, so a later run can tell the same program asking again
     -- from another program of the same script showing the same line.
     local pids, by_pid = {}, {}
@@ -1248,7 +1297,7 @@ function M.context(env, snap, ctx)
           if mine > 1 then c.host = nil end -- several of its keys start with what the prompt shows
           -- ssh asks this itself, but a server can make ssh show the very same words, and then
           -- the answer goes to the server. Nothing Rex can see tells the two apart.
-          doubt("A key passphrase is not typed on Return: ssh or " .. (c.dest or "the server") .. " may be asking")
+          doubt("Check who requested the key passphrase. It could be ssh or " .. (c.dest or "the server"))
         end
       elseif undecided then
         asking = nil
@@ -1272,6 +1321,7 @@ function M.context(env, snap, ctx)
         elseif c.host or may_guess then
           c.alias, c.host, c.port = asker.arg, asker.dest, asker.port
           local login = asker.user or asker.config_user
+          if not local_read and not c.named then c.prompt_user, c.session_user = c.user, login end
           if local_read and c.user and login and c.user ~= login then doubt("The prompt names a different ssh user") end
           c.user = (local_read and login) or c.user or login
           c.vouched = true
@@ -1438,7 +1488,10 @@ function M.score(item, c, remembered_id, tried)
   local words = title_words(lower(item.title))
   local item_user = lower(item.additional_information)
   local user = type(c.user) == "string" and c.user:lower() or ""
-  if user ~= "" and item_user == user then s = s + 40 end
+  local is_db = c.service == "postgres" or c.service == "mysql" or c.service == "redis" or c.service == "mongodb"
+  local account_sensitive = is_db or c.service == "ssh" or c.service == "su" or c.service == "sudo" or c.service == "doas"
+  local same_user = item_user == user and (not account_sensitive or item.additional_information == c.user)
+  if user ~= "" and same_user then s = s + 40 end
 
   -- The names to look for: the host, and the name that was typed for it. Once ssh has resolved a
   -- typed name to something else, that name is only a nickname ("gitlab" for gitlab.corp.example)
@@ -1465,9 +1518,9 @@ function M.score(item, c, remembered_id, tried)
   local best, named_url, url_hosts = 0, false, {}
   local default = ({ ssh = "22", postgres = "5432", mysql = "3306", redis = "6379", mongodb = "27017" })[c.service]
   local target_port = c.port or default
-  local wrong_port, right_port = false, false
+  local wrong_port, right_port, wrong_login = false, false, false
   for _, u in ipairs(type(item.urls) == "table" and item.urls or {}) do
-    local _, h = M.split_url(type(u) == "table" and u.href or nil)
+    local login, h = M.split_url(type(u) == "table" and u.href or nil)
     if h then
       url_hosts[h] = true
       if h:find(".", 1, true) and not is_address(h) then named_url = true end
@@ -1475,7 +1528,12 @@ function M.score(item, c, remembered_id, tried)
       if not is_key and host and is_address(host) and is_address(h) and h ~= host then named_url = true end
       local port = url_port(u.href) or default
       if not is_key and (h == host or h == alias) then
-        if port ~= target_port then wrong_port = true else right_port = true end
+        if port ~= target_port then
+          wrong_port = true
+        else
+          right_port = true
+          if account_sensitive and login and user ~= "" and login ~= c.user then wrong_login = true end
+        end
       end
       if not is_key and port == target_port then
         for _, n in ipairs(names) do
@@ -1522,14 +1580,15 @@ function M.score(item, c, remembered_id, tried)
       end
     end
   end
-  local incompatible = not right_port and (wrong_port or (c.port and c.port ~= default))
+  -- A title or an earlier choice cannot override the item's own destination.
+  local wrong_host = host and not is_key and next(url_hosts) and not right_port and best < 60
+  local incompatible = wrong_login or wrong_host or (not right_port and (wrong_port or (c.port and c.port ~= default)))
   if incompatible then best, exact = math.min(best, 25), false end
   s = s + best
 
   if type(c.service) == "string" and c.service ~= "" then
     if words[c.service] then s = s + 15 end
     local category = lower(item.category)
-    local is_db = c.service == "postgres" or c.service == "mysql" or c.service == "mongodb" or c.service == "redis"
     if is_db and category == "database" then s = s + 10 end
     if (c.service == "ssh" or c.service == "sudo" or c.service == "su") and category == "server" then s = s + 10 end
   end
@@ -1539,10 +1598,16 @@ function M.score(item, c, remembered_id, tried)
   local how = exact and "exact" or (best >= M.MATCH and "word") or nil
   -- Login metadata is a username, including email addresses and names with spaces.
   local other_user = nil
-  local named = item.category == "LOGIN" or (item_user:find("[%a@]") and not item_user:find(", %d%d%d%d$")
+  local account = item.category == "SERVER" or item.category == "DATABASE"
+  local named = item.category == "LOGIN" or ((account or item_user:find("[%a@]"))
+      and item_user ~= "-" and item_user ~= "—" and not item_user:find(", %d%d%d%d$")
       and not url_hosts[item_user] and item_user ~= host and item_user ~= alias)
-  if match and user ~= "" and item_user ~= "" and item_user ~= user and named then
-    match, other_user = false, item.additional_information
+  if user ~= "" and item_user ~= "" and not same_user and named then
+    if match then
+      match, other_user = false, item.additional_information
+    elseif host or account or item.category == "LOGIN" then
+      incompatible = true
+    end
   end
   if match then s = s + 200 end
   if tried and tried[item.id] then
@@ -1576,9 +1641,12 @@ end
 function M.signature(c, kind)
   if type(c.host) ~= "string" or c.host == "" then return nil end
   if is_loopback(c.host) then return nil end
+  -- Older keys folded user names and sometimes omitted ports. Never reuse them.
+  if c.host:find("|", 1, true) then return nil end
+  local user = type(c.user) == "string" and c.user:gsub("%%", "%%25"):gsub("|", "%%7C") or ""
   -- Different ports can reach different machines behind a single address.
   local host = c.host:lower() .. (c.port and ("|port=" .. tostring(c.port)) or "")
-  return table.concat({ kind or "password", c.service or "", lower(c.user), host }, "|")
+  return table.concat({ "v2", kind or "password", c.service or "", user, host }, "|")
 end
 
 -- Who the prompt is for, in a few words: "ssh deploy@prod-db", "sudo user sam", "Docker Hub".
@@ -1602,14 +1670,22 @@ function M.title(kind, c, unverified)
   if c.service == "ssh-key" and what == "password" then
     what, who = "passphrase", c.host and ("the ssh key " .. c.host) or "an ssh key"
   end
+  if c.service == "git" and kind == "username" and whom then who = "Git at " .. whom end
   local t = "Type " .. what
   if c.service and unverified and not c.named then
     -- Only the program in front is known. It is where the prompt is, not who is asking. For an
     -- ssh that is the session the prompt is in; another program was started for that user.
+    local program = c.program or c.service
     if c.service == "ssh" or not whom then
+      if not whom and c.service ~= "ssh" then who = program end
+      if c.service == "ssh" and c.prompt_user and c.host then
+        t = t .. " for user " .. c.prompt_user
+        who = "ssh " .. (c.session_user and (c.session_user .. "@") or "to ") .. c.host
+          .. (c.port and (":" .. c.port) or "")
+      end
       t = t .. " inside " .. who
     else
-      t = t .. " for " .. whom .. " inside " .. c.service
+      t = t .. " for " .. whom .. " inside " .. program
     end
   else
     if who then t = t .. " for " .. who end
@@ -2073,7 +2149,8 @@ local function fill_prompt(ctx, env, owner)
   -- True once the person has said to type although the last line is not a prompt (see M.same_prompt).
   local around = false
   if repeated then
-    if not confirm(env, "Already typed here, and nothing was printed since", nil, "Type here again anyway") then
+    local note = snap.tier == "hidden" and "Check that the program is still waiting for an answer." or nil
+    if not confirm(env, "Already typed here, and nothing was printed since", nil, "Type here again anyway", note) then
       return { typed = false, reason = "cancelled" }
     end
     around = unverified and not kind
@@ -2209,7 +2286,7 @@ local function fill_prompt(ctx, env, owner)
     local host = type(c.host) == "string" and c.host ~= "" and c.host ~= "this-mac" and (c.place or c.host) or nil
     local notice = "No sure match for this prompt"
     if next(tried) then
-      notice = "The item typed last was not accepted"
+      notice = "The last item may have been rejected"
     elseif c.doubt then
       notice = c.doubt
     elseif c.conflict then
@@ -2225,7 +2302,7 @@ local function fill_prompt(ctx, env, owner)
     elseif host and matches == 0 and others > 1 then
       notice = "The items saved for " .. host .. " are for other users"
     elseif usual_id then
-      notice = "This prompt names no server: check the item below"
+      notice = "Destination unknown. Choose an item manually."
     elseif host then
       notice = "No sure match for " .. host
     end
@@ -2254,7 +2331,8 @@ local function fill_prompt(ctx, env, owner)
         subtitle = table.concat(parts, " · "),
         icon = ICONS[item.category] or "person",
         detail = (tried[item.id] and "just tried")
-          or (trusted and ((item.id == remembered_id and "last used") or (entry.match and "match")))
+          or (trusted and not entry.other_user and not entry.incompatible
+            and ((item.id == remembered_id and "last used") or (entry.match and "match")))
           or (item.id == usual_id and "last used")
           or nil,
       }
@@ -2316,9 +2394,12 @@ local function fill_prompt(ctx, env, owner)
   -- The screen can stay as it was while another program of the job starts to read the terminal
   -- (the second ssh of a script). The programs that could get the answer when the list was built
   -- must still be the only ones.
-  if c.standing ~= nil and M.standing(env, now, ctx) ~= c.standing then
-    secret = nil
-    return leave(nil, "The prompt changed while you were choosing", "Press the key again.")
+  if c.standing ~= nil then
+    local standing, targets = M.standing(env, now, ctx)
+    if standing ~= c.standing or targets ~= c.targets then
+      secret = nil
+      return leave(nil, "The prompt changed while you were choosing", "Press the key again.")
+    end
   end
 
   -- The key was pressed twice: another run of this action typed here while this one was waiting

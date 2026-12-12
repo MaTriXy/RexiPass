@@ -139,7 +139,7 @@ end
 -- parse_command ------------------------------------------------------------------------------
 -- { program, command line as `ps -o args=` prints it (quotes gone), want user, want host }
 local commands = {
-  { "ssh", "ssh -p 2222 -i /k/id -o User=ops deploy@prod-db", "ops", "prod-db" },
+  { "ssh", "ssh -p 2222 -i /k/id -o User=ops prod-db", "ops", "prod-db" },
   { "ssh", "/usr/bin/ssh -l deploy -J jump.example.com prod-db uptime", "deploy", "prod-db" },
   { "ssh", "ssh -vvv prod-db", nil, "prod-db" },
   -- option clusters, -o "Key value" with its quotes gone, the remote command
@@ -147,7 +147,7 @@ local commands = {
   { "ssh", "ssh -Ap 2222 deploy@alpha.example.com", "deploy", "alpha.example.com" },
   { "ssh", "ssh -NfL 8080:localhost:80 deploy@alpha.example.com", "deploy", "alpha.example.com" },
   { "ssh", "ssh -Ai /Users/me/.ssh/id_work deploy@alpha.example.com", "deploy", "alpha.example.com" },
-  { "ssh", "ssh -P tag prod-db", nil, "prod-db" },
+  { "ssh", "ssh -P tag prod-db", nil, nil },
   { "ssh", "ssh -o StrictHostKeyChecking no deploy@alpha.example.com", "deploy", "alpha.example.com" },
   { "ssh", "ssh -o ServerAliveInterval 60 -o User ops alpha.example.com", "ops", "alpha.example.com" },
   { "ssh", "ssh -o ProxyCommand ssh -W %h:%p jump prod-db", nil, nil },
@@ -471,7 +471,7 @@ end
 
 -- signature and titles -----------------------------------------------------------------------
 check("signature with host", M.signature({ service = "ssh", user = "Deploy", host = "Prod-DB" }, "password"),
-  "password|ssh|deploy|prod-db")
+  "v2|password|ssh|Deploy|prod-db")
 check("signature without host", M.signature({ service = "mysql" }, "password"), nil)
 check("title ssh", M.title("password", { service = "ssh", user = "deploy", host = "prod-db", named = true }, false),
   "Type password for ssh deploy@prod-db")
@@ -1091,7 +1091,7 @@ do
         text = "Enter passphrase for key '" .. home .. "/.ssh/id_ed25519': " }
   c = context_of(w)
   check("context key passphrase: no conflict for this ssh's own key", c.conflict, nil)
-  check("context key passphrase: doubt", c.doubt, "A key passphrase is not typed on Return: ssh or alpha.example.com may be asking")
+  check("context key passphrase: doubt", c.doubt, "Check who requested the key passphrase. It could be ssh or alpha.example.com")
   check("context key passphrase: named after the key", c.host, "id_ed25519")
   check("context key passphrase: the ssh user is not mixed in", c.user, nil)
   check("context key passphrase: the ssh host is not mixed in", c.alias, nil)
@@ -1129,7 +1129,7 @@ do
   c = context_of(w)
   check("context key passphrase, the reading ssh's key: no conflict", c.conflict, nil)
   check("context key passphrase, the reading ssh's key: doubt names its host", c.doubt,
-    "A key passphrase is not typed on Return: ssh or target.internal may be asking")
+    "Check who requested the key passphrase. It could be ssh or target.internal")
 
   c = context_of({ mode = HIDDEN, fg = { name = "ssh", pid = 9 }, ps = "ssh deploy@alpha.example.com",
                    text = "Enter PIN for ED25519-SK key /Users/me/.ssh/id_sk: " })
@@ -1576,7 +1576,7 @@ do
   -- the far side rejected it and asks again
   w.text = w.text .. "\nSorry, try again.\n[sudo] password for deploy: "
   out = M.run(ctx, world(w))
-  check("R5c the rejected item is not offered first", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R5c the rejected item is not offered first", w.picks[1].items[1].title, "The last item may have been rejected")
   local tried_row
   for _, row in ipairs(w.picks[1].items) do
     if row.title == "Production DB host" then tried_row = row end
@@ -1731,6 +1731,9 @@ do
   M.run(ctx, world(w))
   check("R10 press_enter off: a second request asks first", w.picks[1].title, "Already typed here, and nothing was printed since")
 
+  check("hidden retry warns about the receiver", w.picks[1].items[2].subtitle,
+    "Check that the program is still waiting for an answer.")
+
   -- a sign-out that fails is reported
   reset()
   local op = fake_op(ITEMS_JSON)
@@ -1753,7 +1756,7 @@ do
   M.run(ctx, world(w))
   w.text = w.text .. "\nPermission denied, please try again.\ndeploy@prod-db.example.com's password: "
   M.run(ctx, world(w))
-  check("R11 first row after a rejection", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R11 first row after a rejection", w.picks[1].items[1].title, "The last item may have been rejected")
   check("R11 nothing more was typed", #w.writes, 0)
   -- a silent retry (a password asked again with no message) counts too
   reset()
@@ -1761,7 +1764,7 @@ do
   M.run(ctx, world(w))
   w.text = w.text .. "\n(deploy@prod-db.example.com) Password: "
   M.run(ctx, world(w))
-  check("R11 silent retry: not offered first", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R11 silent retry: not offered first", w.picks[1].items[1].title, "The last item may have been rejected")
 end
 
 -- R12. prompts that want something else, under a local ssh
@@ -1964,7 +1967,7 @@ do
   check("R18 one list, no question", #w.picks, 1)
   check("R18 title", w.picks[1].title, "Type passphrase for the ssh key locked_key")
   check("R18 the first row says why", w.picks[1].items[1].title,
-    "A key passphrase is not typed on Return: ssh or alpha.example.com may be asking")
+    "Check who requested the key passphrase. It could be ssh or alpha.example.com")
   check("R18 nothing is marked", labels(w.picks[1]), "-,-,-,-,-,-,-,-")
   check("R18 the key's item is listed first", w.picks[1].items[2].title, "locked_key passphrase")
   check("R18 Return alone types nothing", out.typed, false)
@@ -1987,7 +1990,7 @@ do
   check("R19 remembered for this key", read_file(STATE):find("password|ssh-key||locked_key", 1, true) ~= nil, true)
   w.text = w.text .. "\nBad passphrase, try again for /Users/me/.ssh/locked_key: "
   out = M.run(ctx, world(w))
-  check("R19b a wrong passphrase is not offered again", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R19b a wrong passphrase is not offered again", w.picks[1].items[1].title, "The last item may have been rejected")
   check("R19b it is marked as just tried", row(w.picks[1], "locked_key passphrase").detail, "just tried")
   check("R19b and forgotten", read_file(STATE):find("key1aaaa", 1, true), nil)
 end
@@ -2094,7 +2097,7 @@ do
   -- the same ssh asking again is a rejection
   w.text = w.text .. "\nPermission denied, please try again.\ndeploy@prod-db.example.com's password: "
   out = M.run(ctx, world(w))
-  check("R22b the same ssh asking again: not offered first", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R22b the same ssh asking again: not offered first", w.picks[1].items[1].title, "The last item may have been rejected")
   check("R22b nothing more typed", #w.writes, 0)
   -- the script's next ssh asks right under the first, which printed nothing: still a new question
   reset()
@@ -2109,7 +2112,7 @@ do
   w.text = w.text .. "\ndeploy@prod-db.example.com's password: "
   out = M.run(ctx, world(w))
   check("R22d the same ssh asking again without a word: not offered first", w.picks[1].items[1].title,
-    "The item typed last was not accepted")
+    "The last item may have been rejected")
 end
 
 -- R23. a one-time code asked for again wants the same item's next code
@@ -2152,7 +2155,7 @@ do
   w.text = w.text .. "\nPermission denied, please try again.\ndeploy@prod-db.example.com's password: "
   out = M.run(ctx, world(w))
   check("R24c after a rejection the twin is not offered on one Return", w.picks[1].items[1].title,
-    "The item typed last was not accepted")
+    "The last item may have been rejected")
   check("R24c nothing more typed", #w.writes, 0)
 end
 
@@ -2193,7 +2196,7 @@ do
   w.fg, w.choose = { name = "mysql", pid = 631 }, first_row
   out = M.run(ctx, world(w))
   check("R26c the first row is still the notice", w.picks[1].items[1].title,
-    "This prompt names no server: check the item below")
+    "Destination unknown. Choose an item manually.")
   check("R26c the item used last is right under it", w.picks[1].items[2].title .. "/" .. tostring(w.picks[1].items[2].detail),
     "Staging Postgres/last used")
   check("R26c Return alone types nothing", out.typed, false)
@@ -2883,8 +2886,8 @@ do
     (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.0.0.5" } } }, c)), true)
   check("nickname in the title, no address saved: manual choice",
     (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy" }, c)), false)
-  check("the address itself in the title: match",
-    (match_of({ id = "a", title = "box 10.0.0.5", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.9.9.9" } } }, c)), true)
+  check("the address in the title cannot override a different saved address",
+    (match_of({ id = "a", title = "box 10.0.0.5", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.9.9.9" } } }, c)), false)
   -- an API key is not the login of a machine
   check("an API key titled with the nickname: no match",
     (match_of({ id = "a", title = "Stripe prod API key", category = "API_CREDENTIAL" }, c)), false)
@@ -3149,7 +3152,7 @@ do
   M.run(ctx, world(w))
   w.text = first .. "\nconnection to server at \"db1.staging.internal\" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user \"app_rw\"\nPrevious connection kept\napp=> \\c reports\nPassword for user app_rw: "
   out = M.run(ctx, world(w))
-  check("R38b psql says the password failed: not offered again", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R38b psql says the password failed: not offered again", w.picks[1].items[1].title, "The last item may have been rejected")
   check("R38b nothing typed", #w.writes, 0)
 
   -- an old fill that was taken is not blamed for a later mistake made by hand
@@ -3193,7 +3196,7 @@ do
   check("R38e far pane: the item is not marked as tried", row(w.picks[1], "MacBook login").detail, nil)
   w.text = "Password: \nSorry, try again.\nPassword: "
   M.run(far, world(w))
-  check("R38f far pane, a complaint on screen: a rejection", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R38f far pane, a complaint on screen: a rejection", w.picks[1].items[1].title, "The last item may have been rejected")
 
   -- mysql ends after a wrong password; the same command is run again
   reset()
@@ -3216,7 +3219,7 @@ do
     "MySQL root/match")
   check("R38g and typed", w.writes[1], "new-pw\r")
   check("R38g the refused pick is forgotten, the new one remembered", read_file(STATE),
-    '{"remembered":{"password|mysql|root|db.corp.example":"myn1aaaaaaaaaaaaaaaaaaaaaa"}}')
+    '{"remembered":{"v2|password|mysql|root|db.corp.example":"myn1aaaaaaaaaaaaaaaaaaaaaa"}}')
   -- run again after an answer that was taken: the remembered item, as before
   reset()
   w.fg, w.text, w.choose = { name = "mysql", pid = 1062 }, first, titled("MySQL root (old)")
@@ -3247,7 +3250,7 @@ do
   check("R38i press_enter off: typed without Return", w.writes[1], "S3cr3t-prod-db!")
   w.text = w.text .. "\nPermission denied, please try again.\ndeploy@prod-db.example.com's password: "
   out = M.run(ctx, world(w))
-  check("R38i press_enter off, ssh refused: not offered again", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R38i press_enter off, ssh refused: not offered again", w.picks[1].items[1].title, "The last item may have been rejected")
 
   -- a script that asks two things with the same words, with output in between
   reset()
@@ -3259,14 +3262,14 @@ do
   check("R38j the script's second question after output: the first answer was taken",
     w.picks[1].items[2].title .. "/" .. tostring(w.picks[1].items[2].detail), "MacBook login/last used")
   check("R38j the notice says why nothing is typed on Return", w.picks[1].items[1].title,
-    "This prompt names no server: check the item below")
+    "Destination unknown. Choose an item manually.")
   -- asked again without a word: the answer was not taken
   reset()
   w.text, w.choose = "Enter value: ", titled("MacBook login")
   M.run(ctx, world(w))
   w.text, w.choose = "Enter value: \nEnter value: ", first_row
   out = M.run(ctx, world(w))
-  check("R38k asked again without a word: a rejection", w.picks[1].items[1].title, "The item typed last was not accepted")
+  check("R38k asked again without a word: a rejection", w.picks[1].items[1].title, "The last item may have been rejected")
 end
 
 -- R39. wording that says what to do
@@ -3721,6 +3724,104 @@ do
   check("one concealed fallback", (fields('{"fields":[{"type":"CONCEALED","value":"one"}]}')), "one")
   check("empty password does not select another secret",
     (fields('{"fields":[{"purpose":"PASSWORD","value":""},{"type":"CONCEALED","value":"token"}]}')), nil)
+end
+
+-- A saved choice must still fit the current destination and field.
+do
+  local function prompt()
+    return { fg = { name = "ssh", pid = 901 }, ps = "ssh deploy@prod-db.example.com",
+             text = "deploy@prod-db.example.com's password: ", op = fake_op(ITEMS_JSON), choose = first_row }
+  end
+  local function one(item)
+    return fake_op(rex.json.encode({ item }))
+  end
+  local function target(user)
+    return { service = "ssh", user = user or "deploy", host = "prod-db.example.com" }
+  end
+  local item = { id = "srv1aaaaaaaaaaaaaaaaaaaaaa", title = "prod-db.example.com", vault = PRIVATE,
+                 category = "SERVER", additional_information = "deploy" }
+  -- A precise title must not override contradictory website data.
+  for _, url in ipairs({ "ssh://other.example", "ssh://root@prod-db.example.com",
+                          "ssh://prod-db.example.com:2222" }) do
+    reset()
+    item.urls = { { href = url } }
+    local w = prompt()
+    w.op = one(item)
+    check("contradictory URL requires a pick: " .. url, M.run(ctx, world(w)).typed, false)
+    M.save_state({ remembered = { [M.signature(target())] = item.id } })
+    w.fg.pid = 902
+    check("memory cannot override URL: " .. url, M.run(ctx, world(w)).typed, false)
+    check("no automatic label: " .. url, row(w.picks[1], item.title).detail, nil)
+  end
+  reset()
+  item.urls = { { href = "ssh://prod-db.example.com" } }
+  for _, user in ipairs({ "Deploy", "1234", "דני", "other account" }) do
+    item.additional_information = user
+    check("another SSH user requires a choice: " .. user, M.rank({ item }, target())[1].match, false)
+  end
+  check("case-sensitive SSH choices", M.signature(target("Deploy")) ~= M.signature(target("deploy")), true)
+  local a, b = target("sam|corp"), target("sam")
+  b.host = "corp|" .. b.host
+  check("choice keys cannot collide at a separator", M.signature(a) ~= M.signature(b), true)
+  item.title, item.additional_information, item.urls = "Manual pick", "deploy", nil
+  local w = prompt()
+  w.op = one(item)
+  M.save_state({ remembered = { ["password|ssh|deploy|prod-db.example.com"] = item.id } })
+  check("old port-blind choice never autofills", M.run(ctx, world(w)).typed, false)
+  reset()
+  w = prompt()
+  w.op, w.choose = one(item), titled("Manual pick")
+  check("manual pick without URL", M.run(ctx, world(w)).typed, true)
+  w.fg.pid, w.choose = 902, first_row
+  check("current compatible manual choice works", M.run(ctx, world(w)).typed, true)
+  item.additional_information = "someone-else"
+  w.fg.pid, w.op = 903, one(item)
+  check("remembered item changed user", M.run(ctx, world(w)).typed, false)
+  check("changed user no last-used label", row(w.picks[1], item.title).detail, nil)
+
+  reset()
+  w = prompt()
+  w.fg.name, w.ps, w.text = "mysql", "mysql -h db.corp.example -u root", "Password: "
+  w.choose = function(request)
+    w.fg = { name = "python3", pid = 901 }
+    w.ps = "python3 prompt.py"
+    return titled("Production DB host")(request)
+  end
+  check("same pid now running another program", M.run(ctx, world(w)).typed, false)
+  check("changed program receives nothing", #w.writes, 0)
+  reset()
+  w = prompt()
+  w.choose = function(request)
+    w.ps = "ssh deploy@other.example"
+    return first_row(request)
+  end
+  check("same ssh pid with a different destination", M.run(ctx, world(w)).typed, false)
+  check("no write after destination change", #w.writes, 0)
+
+  for _, options in ipairs({ "-P alternate", "-o Tag=alternate", "-o HostName=%h.other.example",
+                              "-o HostName=other.example -o HostName=prod-db.example.com",
+                              "-o Port=2222 -o Port=22" }) do
+    reset()
+    w = prompt()
+    w.ps = "ssh " .. options .. " deploy@prod-db.example.com"
+    check("uncertain SSH options: " .. options, M.run(ctx, world(w)).typed, false)
+  end
+  reset()
+  w = prompt()
+  w.mode, w.text = RAW, "Password for user app_rw: "
+  M.run(ctx, world(w))
+  check("contradictory SSH user option", M.parse_command("ssh", "ssh -p 2222 -i /k/id -o User=ops deploy@prod-db").host, nil)
+  check("contradictory SSH user", M.parse_command("ssh", "ssh -l deploy root@prod-db").host, nil)
+  check("contradictory SSH port", M.parse_command("ssh", "ssh -p 22 ssh://prod-db:2222").host, nil)
+  check("contradictory scp port", M.parse_command("scp", "scp -P 22 scp://prod-db:2222/a .").host, nil)
+  check("consistent sftp port", M.parse_command("sftp", "sftp -P 2222 sftp://prod-db:2222").host, "prod-db")
+  check("actual database client in title", M.title("password",
+    { service = "mongodb", program = "mongosh", user = "app" }, true),
+    "Can't verify this prompt. Type password for user app inside mongosh")
+  check("Git username title", M.title("username", { service = "git", host = "example.com" }, false),
+    "Type username for Git at example.com")
+  check("remote field user is distinct from ssh user", w.picks[1].title,
+    "Can't verify this prompt. Type password for user app_rw inside ssh deploy@prod-db.example.com")
 end
 
 os.remove(STATE)

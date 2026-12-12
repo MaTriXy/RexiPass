@@ -25,6 +25,14 @@ base = open(SRC + "/op_fill.lua", encoding="utf-8").read()
 # (what the mutant breaks, the text to replace, its replacement)
 M = [
  # --- review regressions
+ ('SSH user and port contradictions ignored', '  return (out.user and user and out.user ~= user) or (out.port and port and out.port ~= port)', '  return false'),
+ ('changed target with same pid', ' or targets ~= c.targets then', ' then'),
+ ('legacy host choice reused', '{ "v2", kind or "password",', '{ kind or "password",'),
+ ('changed account still remembered', '    elseif host or account or item.category == "LOGIN" then\n      incompatible = true', '    elseif false then\n      incompatible = true'),
+ ('URL can name a different user', 'then wrong_login = true end', 'then wrong_login = false end'),
+ ('contradictory URL overridden by title', 'wrong_login or wrong_host or', 'wrong_login or'),
+ ('SSH tag ignored', 'key == "tag" or key == "canonicalizehostname"', 'key == "canonicalizehostname"'),
+ ('conflicting SSH options accepted', 'if seen[key] and seen[key] ~= value then', 'if false then'),
  ('overlapping requests both run', '  if active and now < active.until_time then\n', '  if false then\n'),
  ('raw sessions are trusted', '  local trusted = not c.conflict and not c.doubt and not unverified\n', '  local trusted = not c.conflict and not c.doubt\n'),
  ('another port reuses a pick', '  local host = c.host:lower() .. (c.port and ("|port=" .. tostring(c.port)) or "")\n', '  local host = c.host:lower()\n'),
@@ -82,7 +90,7 @@ M = [
  ("su without a user: no doubt", "      doubt(\"Rex can't see which user su is switching to\" .. (remote and (\" on \" .. remote) or \"\"))\n", ""),
  ("no doubt in unverified panes", "    doubt(\"Rex can't tell which machine is asking\")\n", ""),
  ("no doubt for key passphrases",
-  "          doubt(\"A key passphrase is not typed on Return: ssh or \" .. (c.dest or \"the server\") .. \" may be asking\")\n", ""),
+  "          doubt(\"Check who requested the key passphrase. It could be ssh or \" .. (c.dest or \"the server\"))\n", ""),
  ("second host not checked", "          or (c.second and not asker.names[c.second] and c.second) or nil\n", "          or nil\n"),
  ("unreadable job not flagged", "  elseif snap.tier ~= \"shell\" and c.host then\n", "  elseif false then\n"),
  ("service mismatch not flagged", "        conflict(the_ssh(reads and asker or nil) .. \" is asking, but the prompt reads like \" .. c.service)\n", ""),
@@ -109,7 +117,7 @@ M = [
  ("nickname counts like a host", "          if n.nickname and r < 60 then r = 0 end\n", ""),
  # --- the action
  ("who can get the answer is not looked at again",
-  "  if c.standing ~= nil and M.standing(env, now, ctx) ~= c.standing then\n", "  if false then\n"),
+  "  if c.standing ~= nil then\n", "  if false then\n"),
  ("only holders are compared before typing", "    for i, group in ipairs({ sort_job(job, look) }) do\n", "    for i, group in ipairs({ (sort_job(job, look)) }) do\n"),
  ("the op session is ended only at the end",
   "  -- a pane on a far server can keep those waiting until Rex ends this action without a word.\n  lock()\n",
