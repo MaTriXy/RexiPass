@@ -2,12 +2,12 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Checks how the real 1Password CLI behaves when Rex starts it, which is what op_fill relies on.
 --
--- It reads no passwords and prints no titles, user names or addresses. It asks 1Password how
+-- It requests no password fields. Errors can include identifying details. It asks 1Password how
 -- many vaults and items it would list, times the calls, counts what the rows look like (so the
 -- matching rules can be checked against real data), and checks that signing out really ends the
 -- approval.
 --
--- 1Password will ask you to approve once. Near the end a second prompt can flash up for a few
+-- Approve only the first request if prompted. Near the end a second prompt can flash up for a few
 -- seconds: leave that one alone (it is the check that signing out worked).
 --
 -- Before running: in 1Password, Settings > Developer > turn on "Integrate with 1Password CLI".
@@ -74,8 +74,7 @@ if r and not r.ok and not r.timed_out and (r.stderr or ""):lower():find("categor
 end
 local items = r and r.ok and decoded(r.stdout) or nil
 if items then
-  -- What the line under each title looks like, per kind of item. op_fill reads it as a user name
-  -- only when it is one plain word. Counted here, never printed.
+  -- Count the shapes of item summaries by category without printing their values.
   local kinds, order = {}, {}
   for _, item in ipairs(items) do
     if type(item) == "table" then
@@ -107,7 +106,7 @@ if items then
     say(string.format("   %-15s %4d item(s): %d with an address; line under the title: %d one word, %d e-mail, %d other, %d empty",
       kind, k.n, k.url, k.plain, k.email, k.other, k.empty))
   end
-  if #items > 1999 then say("   More than a list can show: set the vault or tag option of op_fill.") end
+  if #items > 1999 then say("   The list may be truncated. Set the vault or tag option of op_fill.") end
   if took > 20 then say("   That is slow: op_fill gives the list 22 seconds.") end
 else
   say("2. The item list failed: " .. first_line(r, err))
@@ -132,9 +131,9 @@ if shared then
     say(string.format("   After signing out, 1Password STILL answered without asking (%.1f s).", took))
     say("   lock_after_fill would not protect you here. Please report this.")
   elseif r and r.timed_out then
-    say("   After signing out, the next request waited for a new approval. Good: that is what lock_after_fill needs.")
+    say("   The next request timed out. A timeout alone cannot confirm sign-out.")
   else
-    say("   After signing out, the next request was refused (" .. first_line(r, err) .. "). Good: no approval is left open.")
+    say("   The next request failed (" .. first_line(r, err) .. "). This cannot confirm sign-out.")
   end
   run({ op, "signout" }, 8) -- in case that last prompt was approved after all
 else

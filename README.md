@@ -69,6 +69,10 @@ rex keymap | grep op_fill
 For updates, run `git -C ~/.config/rex/op_fill pull --ff-only` for a folder installation or repeat
 the single-file download. Check and reload again. If both copies exist, the single file wins.
 
+**Upgrading from an earlier development build?** Older saved choices for named hosts could
+combine different ports or usernames. The plugin ignores those entries. You may need to pick
+an item again. The old entries remain in the state file until you remove it.
+
 ## Use
 
 Use **ctrl+cmd+p** or **1Password: Fill Password…** in the command palette. While a fill is
@@ -77,15 +81,19 @@ leave the action busy for up to six minutes. Reloading the config resets this gu
 
 - **Match** means a saved address or full host name fits the current prompt. Include the port
   in the saved URL for nonstandard ports, for example `ssh://prod-db.example.com:2222`.
-  A short SSH name in a title alone is insufficient. A conflicting login username, including
-  an email address, prevents a match. Other item types may omit the username.
+  A short SSH name in a title alone is insufficient. A title or saved choice cannot override
+  a conflicting host or port in the item's URLs for SSH and database logins. The plugin
+  compares SSH and database usernames exactly, including capitalization.
+  The plugin checks available account details in the list. Some item types omit the username
+  or show other information in its place. Check the account yourself before pressing Return.
 - **Last used** means you chose this item before. The plugin records a choice after writing it,
   before it knows whether login succeeded. A unique matching item takes priority over an
   unrelated previous choice. If the plugin recognizes a rejection on a subsequent prompt,
   it forgets that choice and marks it `just tried`. Recognition depends on the output and timing.
 - **A notice** means Return on that row does nothing. Check the destination before selecting.
   Loopback addresses such as `localhost` always need a manual choice. At a hidden prompt without
-  a host, a previous choice can help order the list without being preselected.
+  a host, a previous choice can help order the list without being preselected. Local `sudo`
+  and `su` use this Mac as the destination and can remember a selection for that user.
 - The plugin also recognizes **one-time codes** and **usernames** at prompts such as
   `Verification code:` and `Username for 'https://github.com':`. Prompt recognition is heuristic.
   Check the field named in the title before you fill it.
@@ -114,15 +122,19 @@ Unknown options stop the config from loading. Boolean options take Lua `true` or
 The default state path uses `$XDG_CONFIG_HOME/rex` when set. A custom `REX_CONFIG` does not
 move the state file.
 
-A list can show 2,000 rows. If you have more items than that, the best-fitting ones are shown
-and the list says so. Set `vault` or `tag` to narrow it.
+If the CLI rejects the default categories with a category error, the plugin retries without
+`API Credential`. Custom category lists are used as supplied.
+
+A list can show 2,000 rows, including any notice. If you have more items than fit, the plugin
+shows the highest-ranked ones and flags the limit. Set `vault` or `tag` to narrow it.
 
 ## How it decides what to offer
 
 The plugin uses terminal input mode, visible text, foreground processes and open terminal
 descriptors. It refuses ordinary shell prompts and visible password entry. It checks the
-prompt and processes again before writing. These are best-effort checks. A terminal can still
-change between the final check and the write.
+prompt and processes again before writing. For supported local commands, a change in the
+parsed destination cancels the fill even if the process ID stayed the same. A terminal can
+still change between the final check and the write.
 
 For SSH, the plugin uses `ssh -G` with recognized destination options. A conflict asks you
 to confirm, with Cancel first. Ambiguous processes, an unreadable destination or an SSH key
@@ -130,14 +142,18 @@ passphrase prompt during connection require a manual choice. At `ssh-add`, a key
 match an item. At a local program imitating an SSH login, the title names the receiving program
 and the claimed host does not select a password.
 
-An arbitrary `-F` file is never evaluated. Use `ssh_config` only for a file you trust.
+The plugin skips SSH lookup for an unrecognized `-F` path. Use `ssh_config` only for a file you trust.
 [OpenSSH configuration](https://man.openbsd.org/ssh_config) can run commands through
 `Match exec` during lookup. The default SSH config is still evaluated unless disabled or
-replaced. Complex options, wrapper scripts and commands run as root can limit detection.
+replaced. SSH tags and conflicting destination options require manual selection. Wrapper
+scripts and commands run as root can also limit detection.
 
 **Can't verify this prompt** means no item is preselected or remembered. This includes raw
-terminal input inside SSH, tmux, screen, mosh and some interactive tools. A manual choice may
-appear in clear text. If the screen does not resemble a prompt, expect another confirmation.
+terminal input inside SSH, tmux, screen, mosh and some interactive tools. For example, in
+`Type password for user app_rw inside ssh deploy@db.example.com`, the prompt names `app_rw`
+and the SSH session uses `deploy`. The plugin cannot verify who receives the password.
+A manual choice may appear in clear text. If the screen does not resemble a prompt, expect
+another confirmation.
 Values beginning with `~` are refused here because SSH can interpret them as escapes.
 
 ## Security notes
@@ -172,8 +188,8 @@ Values beginning with `~` are refused here because SSH can interpret them as esc
 - **`op_fill is meant to be started by a person`**: the action was started with `rex do`. Set
   `allow_cli = true` if you want that.
 - **CLI diagnostics** are optional. From a clone, `rex do test/op-check.lua` queries real account
-  metadata and signs out. Approve the first request only. Ignore a brief second request.
-  Review output before sharing it.
+  metadata and attempts to sign out. Approve the first request only. Ignore a brief second
+  request. Review CLI errors for identifying information before sharing output.
 - If the CLI reports no accounts, the plugin retries with app integration enabled unless
   you set that option yourself. If the error persists, check the permissions shown in the picker.
 

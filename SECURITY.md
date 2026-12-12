@@ -21,7 +21,13 @@ Describe what the picker displayed and whether you chose an item manually.
   or after failed sign-out. Lock 1Password if in doubt.
 - Process names, visible text and SSH settings are hints. They cannot authenticate a remote
   service or guarantee that the terminal still has the same reader at the instant of writing.
-  A manual selection can be visible or logged by the recipient.
+  The last check compares the visible prompt, foreground program and available process
+  information, including parsed destinations for supported local commands. It does not rerun
+  SSH configuration resolution or inspect the remote session. A manual selection can be
+  visible or logged by the recipient.
+- Matching uses the item metadata returned when the picker opens. Missing or incomplete
+  metadata can hide an account mismatch. Changes in 1Password after the list opens may
+  affect the field returned for the selected item. Reopen the picker after editing an item.
 - The plugin may read the whole selected item to resolve a missing password field. The state
   file stores item IDs and identifying prompt details. See [security notes](README.md#security-notes).
 

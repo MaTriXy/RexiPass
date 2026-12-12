@@ -26,8 +26,8 @@ tests type into it. Set `REX=/path/to/rex` when `rex` is not on your `PATH`.
 
 **`unit.lua`** tests the rules with stand-ins for everything: the terminal, the commands the
 plugin runs (`ps`, `lsof`, `ssh -G`, `op`) and the command palette are Lua tables. Nothing is
-typed anywhere. This is where every rule about who is asking, what is preselected and when to
-refuse is pinned.
+typed anywhere. The tests cover conflicting URLs and usernames, legacy saved choices,
+ambiguous SSH options and changes to the receiving program while the picker is open.
 
 **`live.lua`** drives a real terminal pane. `prompt.py` shows prompts the way real programs do
 (hidden input, visible input, raw mode, a second try after a wrong password) and prints a hash
@@ -55,9 +55,10 @@ starts it:
 rex do test/op-check.lua
 ```
 
-Approve the first request. Ignore any second request during the sign-out check. The check reads no passwords and prints no titles, user
-names or addresses: it counts vaults and items, times the calls, and checks that signing out
-really ends the approval. Review diagnostic output for identifying details before sharing it.
+Approve the first request. Ignore any second request during the sign-out check. The diagnostic
+counts vaults and items, times calls and tests whether approval persists after sign-out. It
+requests no password fields. CLI errors may include identifying information. Review the output
+before sharing it.
 
 ## Adding a rule
 
