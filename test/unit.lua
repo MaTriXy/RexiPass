@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Unit tests for op_fill. Nothing here touches a real terminal, 1Password or the network: the
 -- terminal, the commands (ps, lsof, ssh -G, op) and the command palette are stand-ins written in Lua.
--- Run: rex do test/unit.lua root=/absolute/path/to/rex-1password
+-- Run: rex do test/unit.lua root=/absolute/path/to/RexiPass
 local root = rex.args.root or "."
 package.path = root .. "/?.lua;" .. package.path
 local M = require("op_fill")

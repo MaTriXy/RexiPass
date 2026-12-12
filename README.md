@@ -1,8 +1,13 @@
-# rex-1password
+# RexiPass
 
-Fill passwords from 1Password at terminal prompts in [Rex](https://www.superlogical.com/rex/docs).
+**Fill from 1Password. Stay in [Rex](https://www.superlogical.com/rex/docs).**
 
-https://github.com/user-attachments/assets/9cb8dff1-b0aa-4968-badf-7c0cf2969d56
+RexiPass is an independent plugin for Rex on macOS. It uses the command, host, port and
+available username to suggest logins from your 1Password vault.
+
+https://github.com/user-attachments/assets/c89d1815-e4ec-43e8-aade-fc2a9d836856
+
+## Fill a prompt
 
 At a password prompt (`sudo`, `ssh`, `psql`, `mysql`, `docker login`, `su`, `ssh-add`, ...) press
 **ctrl+cmd+p**. Approve the 1Password request if prompted. Check the program, host and user in
@@ -23,7 +28,7 @@ The plugin sends the selected value to the terminal without using the clipboard.
 and answer the picker. Read the [security notes](#security-notes) before using real credentials.
 
 **0.1.0 is unreleased.** Try a disposable login first. Report ordinary bugs in
-[Issues](https://github.com/MaTriXy/rex-1password/issues) and security problems
+[Issues](https://github.com/MaTriXy/RexiPass/issues) and security problems
 [privately](SECURITY.md).
 
 ## What you need
@@ -36,6 +41,9 @@ and answer the picker. Read the [security notes](#security-notes) before using r
 
 ## Install
 
+Already using the plugin? Keep your existing `op_fill` folder or file, configuration and keyboard shortcut.
+The name in the command palette is now **RexiPass**.
+
 Run the commands below in a Rex terminal. Back up an existing plugin before replacing it.
 The examples use the default configuration directory. If you set `REX_CONFIG` or
 `XDG_CONFIG_HOME`, run `rex config check` to find your active file and place the plugin beside it.
@@ -44,14 +52,14 @@ Choose one installation method.
 As a folder (updates with `git pull`):
 
 ```sh
-git clone https://github.com/MaTriXy/rex-1password ~/.config/rex/op_fill
+git clone https://github.com/MaTriXy/RexiPass ~/.config/rex/op_fill
 ```
 
 Or as a single file:
 
 ```sh
 mkdir -p ~/.config/rex
-curl -fsSL https://raw.githubusercontent.com/MaTriXy/rex-1password/main/op_fill.lua \
+curl -fsSL https://raw.githubusercontent.com/MaTriXy/RexiPass/main/op_fill.lua \
   -o ~/.config/rex/op_fill.lua
 ```
 
@@ -77,7 +85,7 @@ an item again. The old entries remain in the state file until you remove it.
 
 ## Use
 
-Use **ctrl+cmd+p** or **1Password: Fill Password…** in the command palette. While a fill is
+Use **ctrl+cmd+p** or **RexiPass: Fill Password…** in the command palette. While a fill is
 in progress, repeated invocations are ignored across panes. A timeout that interrupts Rex may
 leave the action busy for up to six minutes. Reloading the config resets this guard.
 
@@ -223,6 +231,6 @@ See [test/README.md](test/README.md) for what each one does and needs.
 
 [Apache-2.0](LICENSE). Copyright 2026 Yossi Elkrief (MaTriXy).
 
-This is an independent community add-on. It is not affiliated with, endorsed by or supported by
+RexiPass is an independent community add-on. It is not affiliated with, endorsed by or supported by
 AgileBits Inc. (1Password) or Superlogical, Inc. (Rex). 1Password and Rex are trademarks of
 their respective owners.

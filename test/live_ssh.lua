@@ -8,7 +8,7 @@
 -- First build the private ssh setup (see the comments in that script):
 --   test/ssh-fixture.sh /some/empty/folder
 -- Then, against a throwaway pane that sits at a shell prompt:
---   rex do -s SESSION -b BLOCK test/live_ssh.lua root=/absolute/path/to/rex-1password \
+--   rex do -s SESSION -b BLOCK test/live_ssh.lua root=/absolute/path/to/RexiPass \
 --       fixture=/some/empty/folder me=$(id -un)
 local root = rex.args.root or "."
 local D = rex.args.fixture

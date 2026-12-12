@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Lets this repository be used as a folder next to Rex's own init.lua:
 --
---   git clone https://github.com/MaTriXy/rex-1password ~/.config/rex/op_fill
+--   git clone https://github.com/MaTriXy/RexiPass ~/.config/rex/op_fill
 --
 -- and in ~/.config/rex/init.lua:
 --

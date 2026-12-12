@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- The plugin is now called RexiPass. Existing `op_fill` configurations and shortcuts still work.
 - Fill a password, username or one-time code from 1Password in Rex with **ctrl+cmd+p**.
 - Search the list or accept a match based on the program, host, port and available username.
 - Require manual selection for unverified prompts, shared loopback addresses and ambiguous

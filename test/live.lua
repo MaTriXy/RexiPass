@@ -4,7 +4,7 @@
 -- a scripted answer in place of the command palette (scripts can't show rex.ui prompts).
 --
 -- Run from outside the pane, against a scratch pane that sits at a shell prompt:
---   rex do -s SESSION -b BLOCK test/live.lua root=/absolute/path/to/rex-1password
+--   rex do -s SESSION -b BLOCK test/live.lua root=/absolute/path/to/RexiPass
 -- The pane must be a throwaway: the tests type into it.
 local root = rex.args.root or "."
 package.path = root .. "/?.lua;" .. package.path

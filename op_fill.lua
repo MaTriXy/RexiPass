@@ -1,6 +1,6 @@
--- op_fill.lua
+-- RexiPass (op_fill.lua)
 -- Type a password, one-time code or username from 1Password into the focused Rex terminal.
--- https://github.com/MaTriXy/rex-1password
+-- https://github.com/MaTriXy/RexiPass
 --
 -- Copyright 2026 Yossi Elkrief (MaTriXy)
 -- SPDX-License-Identifier: Apache-2.0
@@ -13,7 +13,7 @@
 --          require("op_fill").setup{}
 --   4. Run: rex config reload
 -- Then press the key (default ctrl+cmd+p) at a password prompt, or pick
--- "1Password: Fill Password…" in the command palette.
+-- "RexiPass: Fill Password…" in the command palette.
 --
 -- How it works
 --   The list uses item metadata. Return fills a suggested item or does nothing on a notice.
@@ -2479,10 +2479,10 @@ function M.setup(options)
   for k, v in pairs(options or {}) do M.options[k] = v end
   rex.action{
     name = "op_fill",
-    title = "1Password: Fill Password…",
+    title = "RexiPass: Fill Password…",
     description = "Type a password, one-time code or username from 1Password into the focused terminal.",
-    category = "1Password",
-    keywords = "password login sudo ssh otp 1password op autofill",
+    category = "RexiPass",
+    keywords = "rexipass password login sudo ssh otp 1password op autofill",
     run = function(ctx, args) return M.run(ctx) end,
   }
   if M.options.key then rex.bind(M.options.key, "op_fill") end
