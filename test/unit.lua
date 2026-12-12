@@ -1,3 +1,5 @@
+-- Copyright 2026 Yossi Elkrief (MaTriXy)
+-- SPDX-License-Identifier: Apache-2.0
 -- Unit tests for op_fill. Nothing here touches a real terminal, 1Password or the network: the
 -- terminal, the commands (ps, lsof, ssh -G, op) and the command palette are stand-ins written in Lua.
 -- Run: rex do test/unit.lua root=/absolute/path/to/rex-1password
@@ -311,10 +313,10 @@ do
   check("rank unknown top score", ranked[1].score, 0)
   check("rank unknown alphabetical", ranked[1].item.title, "Deploy token")
 
-  -- a remembered item wins over everything, unless it was just rejected
+  -- an exact match takes priority over a previous manual choice
   local c = { kind = "password", service = "ssh", user = "deploy", host = "prod-db.example.com" }
   ranked = M.rank(items, c, "mac1aaaaaaaaaaaaaaaaaaaaaa")
-  check("rank remembered top", ranked[1].item.title, "MacBook login")
+  check("rank exact before remembered", ranked[1].item.title, "Production DB host")
   ranked = M.rank(items, c, "mac1aaaaaaaaaaaaaaaaaaaaaa", { mac1aaaaaaaaaaaaaaaaaaaaaa = true })
   check("rank a rejected remembered item is not first", ranked[1].item.title, "Production DB host")
   ranked = M.rank(items, c, nil, { srv1aaaaaaaaaaaaaaaaaaaaaa = true })
@@ -364,7 +366,7 @@ do
   end
   local pi = { service = "ssh", user = "pi", host = "raspberrypi.local", alias = "pi" }
   check("alias inside a word", flagged("Capital One", "LOGIN", "me@example.org", "https://capitalone.com", pi), false)
-  check("alias as a word of the title", flagged("Raspberry Pi", "PASSWORD", nil, nil, pi), true)
+  check("alias as a word of the title", flagged("Raspberry Pi", "PASSWORD", nil, nil, pi), false)
   check("alias as a word, but the URL is for another site",
     flagged("Amazon Web Services", "LOGIN", "me@example.org", "https://signin.aws.amazon.com",
       { service = "ssh", user = "deploy", host = "10.0.3.11", alias = "web" }), false)
@@ -374,7 +376,7 @@ do
     flagged("Proxmox 10.0.0.12", "LOGIN", "admin", nil, { service = "ssh", user = "root", host = "10.0.0.1" }), false)
   local nas = { service = "ssh", user = "admin", host = "192.168.1.50", alias = "192.168.1.50" }
   check("another address in the same network", flagged("Router", "LOGIN", "admin", "http://192.168.1.1", nas), false)
-  check("the same address", flagged("NAS", "LOGIN", "admin", "http://192.168.1.50:5000", nas), true)
+  check("the same address, different port", flagged("NAS", "LOGIN", "admin", "http://192.168.1.50:5000", nas), false)
   check("the address as a word of the title", flagged("NAS 192.168.1.50", "SERVER", "admin", nil, nas), true)
   check("another tailnet address, same user, server item",
     flagged("Home server", "SERVER", "sam", "ssh://100.64.0.7",
@@ -386,8 +388,8 @@ do
   check("exact host, saved under this user name", flagged("Dev DB", "DATABASE", "postgres", "postgres://db1.dev.internal", dev), true)
   check("exact host, saved without a user name", flagged("Dev DB", "DATABASE", nil, "postgres://db1.dev.internal", dev), true)
   local octo = { service = "git", user = "octo", host = "github.com" }
-  check("an e-mail address as the saved name is left alone",
-    flagged("GitHub", "LOGIN", "octo@example.com", "https://github.com/login", octo), true)
+  check("different email as the saved name needs a manual choice",
+    flagged("GitHub", "LOGIN", "octo@example.com", "https://github.com/login", octo), false)
   check("a date where a user name would be is not a user name",
     flagged("GitHub", "PASSWORD", "Dec 10, 2026", "https://github.com", octo), true)
   check("a dash where a user name would be is not a user name",
@@ -429,7 +431,7 @@ do
   check("nickname and the real host's item", flagged("Corp GitLab", "LOGIN", "octo", "https://gitlab.corp.example", nick), true)
   local box = { service = "ssh", user = "deploy", host = "10.0.3.11", alias = "buildbox" }
   check("nickname saved as the item's address", flagged("Build machine", "SERVER", "deploy", "ssh://buildbox", box), true)
-  check("nickname as a word of the title, no address saved", flagged("buildbox", "PASSWORD", nil, nil, box), true)
+  check("nickname as a word of the title, no address saved", flagged("buildbox", "PASSWORD", nil, nil, box), false)
   check("nickname as the start of a longer address",
     flagged("Build service", "LOGIN", "deploy", "https://buildbox.example.com", box), false)
   -- a name typed for ssh that ssh did not resolve further is the host
@@ -525,6 +527,45 @@ do
   check("op_error about a field quotes the item's name, which is not read for other words",
     (M.op_error({ ok = false, stderr = "[ERROR] 'password' isn't a field in the \"door (locked, cancelled)\" item" })),
     "1Password CLI failed")
+
+  -- what op says about accounts, vaults and a slow approval (the texts of op 2.43)
+  local function said(stderr)
+    local message, hint = M.op_error({ ok = false, code = 1, stdout = "", stderr = "[ERROR] 2026/12/10 17:00:00 " .. stderr })
+    return message .. " / " .. tostring(hint)
+  end
+  check("op_error two accounts and none chosen",
+    said("multiple accounts found. Use the --account flag or set the OP_ACCOUNT environment variable to select an account."),
+    "1Password has more than one account / Set the account option of op_fill to the sign-in address or ID of the one to use.")
+  for _, text in ipairs({ 'found no accounts for filter "acme"', "no account found for filter acme",
+                          "The account details you entered aren't saved on this device. Use `op signin` to sign in to an account." }) do
+    check("op_error the account option names no account [" .. text:sub(1, 28) .. "]", said(text),
+      "1Password has no account by that name / Check the account option of op_fill.")
+  end
+  for _, text in ipairs({ 'found multiple accounts for filter "example"', "Multiple accounts found matching the given filter.",
+                          'More than one account on this device matches "example". Use the account\'s shorthand instead.' }) do
+    check("op_error the account option fits several [" .. text:sub(1, 28) .. "]", said(text),
+      "More than one 1Password account fits the account option / Set the account option of op_fill to the ID of the one to use.")
+  end
+  check("op_error an approval that took too long", said("authorization took too long, please try again"),
+    "1Password approval was not given in time / Press the key again.")
+  check("op_error about a vault quotes the vault's name, which is not read for other words",
+    said('"unlock (cancelled)" isn\'t a vault in this account. Specify the vault with its ID or name.'),
+    '1Password CLI failed / [ERROR] 2026/12/10 17:00:00 "unlock (cancelled)" isn\'t a vault in this account. Specify the vault with its ID or name.')
+  check("op_error about an item quotes the item's name, which is not read for other words",
+    said('"door (locked, denied)" isn\'t an item in the "Private" vault. Specify the item with its UUID, name, or domain.'),
+    '1Password CLI failed / [ERROR] 2026/12/10 17:00:00 "door (locked, denied)" isn\'t an item in the "Private" vault. Specify the item with its UUID, name, or domain.')
+  -- op sees no account at all: the 1Password setting, and in a second row the macOS setting
+  local message, hint, more = M.op_error({ ok = false, stderr = "[ERROR] 2026/12/10 17:00:00 No accounts configured for use with 1Password CLI." })
+  check("op_error no accounts: the hint names the 1Password setting", hint,
+    'In 1Password: Settings > Developer > turn on "Integrate with 1Password CLI".')
+  check("op_error no accounts: a second row names the macOS setting", type(more) == "table" and more[1],
+    "If it is on, check System Settings > Privacy & Security > Files & Folders")
+  check("op_error no accounts: and what to do there", type(more) == "table" and more[2],
+    'Turn on "Data shared by 1Password" for Rex there, then restart Rex.')
+  message, hint, more = M.op_error({ ok = false, stderr = "[ERROR] 2026/12/10 17:00:00 connecting to desktop app: read: connection reset" })
+  check("op_error the app does not answer: the hint as before", hint,
+    "Unlock 1Password. In its Settings > Developer, turn on \"Integrate with 1Password CLI\".")
+  check("op_error the app does not answer: no second row", more, nil)
 end
 
 -- A stand-in terminal ------------------------------------------------------------------------
@@ -720,8 +761,8 @@ local function world(w)
     if argv[1] == "/usr/bin/ssh" then
       if w.sshg == false then return broke("") end
       local answer = w.sshg
-      if type(answer) == "table" then answer = answer[argv[4]] end
-      return ran(answer or ("host " .. argv[4] .. "\nhostname " .. argv[4] .. "\n"))
+      if type(answer) == "table" then answer = answer[argv[#argv]] end
+      return ran(answer or ("host " .. argv[#argv] .. "\nhostname " .. argv[#argv] .. "\n"))
     end
     w.op_opts = opts
     return w.op(argv, opts)
@@ -860,7 +901,7 @@ do
   check("context ssh alias: no doubt", c.doubt, nil)
   check("context ssh alias: Rex stands behind the host", c.vouched, true)
   check("context ssh alias: the job was looked at for who has the terminal", w.execs[3], "/usr/sbin/lsof -a -p 9 -d ^txt -Fpfn")
-  check("context ssh alias: ssh -G was asked with --", w.execs[4], "/usr/bin/ssh -G -- prod-db")
+  check("context ssh alias: ssh -G was asked with --", w.execs[4], "/usr/bin/ssh -G -l deploy -p 2222 -- prod-db")
   check("context ssh alias: the ones that can get the answer", c.standing, "9|||")
   check("context ssh alias: the job is known by its processes", c.job_key, "9")
   w.text = "deploy@prod-db.example.com's password: "
@@ -1237,12 +1278,12 @@ do
   check("context ssh under a script: the typed name", c.alias, "prod-db")
   check("context ssh under a script: job key", c.job_key, "30,31")
 
-  -- no ssh in the job: the program in front is the one asking, and its words stand
+  -- no ssh in the job: the program in front is the one asking, and its claim is unverified
   c = context_of({ mode = HIDDEN, fg = { name = "python3.15", pid = 40 }, ps = "python3 tool.py",
                    job = { "sleep 30" }, text = "deploy@prod-db.example.com's password: " })
   check("context no ssh in the job: no conflict", c.conflict, nil)
-  check("context no ssh in the job: no doubt", c.doubt, nil)
-  check("context no ssh in the job: host from the prompt", c.host, "prod-db.example.com")
+  check("context no ssh in the job: unverified", c.unverified, true)
+  check("context no ssh in the job: discard claimed host", c.host, nil)
 
   -- an ssh whose command line can't be read to a host
   w = { mode = HIDDEN, fg = { name = "ssh", pid = 50 }, ps = "ssh -o ProxyCommand=nc %h %p shared-dev",
@@ -1518,9 +1559,13 @@ do
               text = "deploy@prod-db:~$ sudo systemctl restart big\n[sudo] password for deploy: ",
               op = fake_op(ITEMS_JSON), choose = first_row }
   local out = M.run(ctx, world(w))
-  check("R5 typed with one Return", out.typed, true)
+  check("R5 Return alone is inert", out.typed, false)
   check("R5 the title warns first", w.picks[1].title, "Can't verify this prompt. Type password for sudo deploy@prod-db.example.com")
-  check("R5 first row", w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "Production DB host/match")
+  check("R5 first row is a notice", w.picks[1].items[1].id, "op_fill:none")
+  w.choose = titled("Production DB host")
+  check("R5 explicit selection works", M.run(ctx, world(w)).typed, true)
+  check("R5 no remote memory", read_file(STATE), "")
+  w.choose = first_row
 
   -- nothing was printed since: the prompt was already answered
   out = M.run(ctx, world(w))
@@ -1545,8 +1590,8 @@ do
   M.run(ctx, world(w))
   w.text = w.text .. "\ndeploy@prod-db:~$ sudo systemctl stop big\n[sudo] password for deploy: "
   out = M.run(ctx, world(w))
-  check("R5d a later prompt in the same session fills with one Return", out.typed, true)
-  check("R5d with the remembered item first", w.picks[1].items[1].detail, "last used")
+  check("R5d a later prompt still needs a manual pick", out.typed, false)
+  check("R5d no remembered item", w.picks[1].items[1].detail, nil)
 end
 
 -- R6. inside an ssh session, a bare "Password:" could be anything: typed, but not remembered
@@ -2501,8 +2546,12 @@ do
   w.text = "deploy@prod-db.example.com's password: "
   w.job = { { pid = 701, ppid = 90, args = "python3 tool.py", stdin = "->0x1" } }
   c = context_of(w)
-  check("pipeline, the other program shows a host: doubt", c.doubt, "Rex can't check the host this prompt names")
+  check("pipeline, the other program shows a host: doubt", c.doubt, "Check which program is asking before choosing an item")
   check("pipeline, the other program shows a host: not vouched", c.vouched, nil)
+
+  w.job = { { pid = 701, ppid = 90, args = "git fetch", stdin = "->0x1" } }
+  w.text = "Password for 'https://octo@github.com': "
+  check("git prompt next to an ssh cannot vouch for a host", context_of(w).doubt, "Rex can't check the host this prompt names")
 
   -- ssh's own helper asks (an askpass program in the terminal, a sign-in helper from the ssh
   -- settings): the ssh in front only waits for it
@@ -2515,7 +2564,7 @@ do
   check("helper of ssh asks: the program that asks", c.program, "sh")
   check("helper of ssh asks: no doubt for a prompt that names nobody", c.doubt, nil)
   w.text = "deploy@prod-db.example.com's password: "
-  check("helper of ssh asks and shows a host: doubt", context_of(w).doubt, "Rex can't check the host this prompt names")
+  check("helper of ssh asks and shows a host: doubt", context_of(w).doubt, "Check which program is asking before choosing an item")
 
   -- a script: an ssh that only carries a tunnel in the background, and a program that asks
   w = { mode = HIDDEN, fg = { name = "bash", pid = 720 }, ps = "bash ./report.sh",
@@ -2832,8 +2881,8 @@ do
     (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.9.9.9" } } }, c)), false)
   check("nickname in the title, this address saved: match",
     (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.0.0.5" } } }, c)), true)
-  check("nickname in the title, no address saved: match",
-    (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy" }, c)), true)
+  check("nickname in the title, no address saved: manual choice",
+    (match_of({ id = "a", title = "prod", category = "SERVER", additional_information = "deploy" }, c)), false)
   check("the address itself in the title: match",
     (match_of({ id = "a", title = "box 10.0.0.5", category = "SERVER", additional_information = "deploy", urls = { { href = "ssh://10.9.9.9" } } }, c)), true)
   -- an API key is not the login of a machine
@@ -2844,8 +2893,8 @@ do
     (match_of({ id = "a", title = "prod-db token", category = "API_CREDENTIAL" }, { host = "prod-db", user = "deploy", service = "ssh" })), false)
   check("an API key titled with the full host name: match",
     (match_of({ id = "a", title = "prod-db.example.com token", category = "API_CREDENTIAL" }, c)), true)
-  check("a login titled with a short name still counts",
-    (match_of({ id = "a", title = "prod-db", category = "LOGIN", additional_information = "deploy" }, { host = "prod-db", user = "deploy", service = "ssh" })), true)
+  check("a login titled with a short name needs a manual pick",
+    (match_of({ id = "a", title = "prod-db", category = "LOGIN", additional_information = "deploy" }, { host = "prod-db", user = "deploy", service = "ssh" })), false)
   -- an item that fits the host under another user name says which user
   local match, other = match_of({ id = "a", title = "DB server", category = "SERVER", additional_information = "Root",
                                   urls = { { href = "ssh://prod-db.example.com" } } }, c)
@@ -2928,6 +2977,37 @@ do
   copy, fake = load_copy()
   ok = pcall(copy.setup, { key = false })
   check("setup with key = false: nothing bound", ok and #fake.binds, 0)
+
+  -- An option that is on or off takes true or false. In Lua 0 and "false" count as true, so
+  -- remember = 0 would leave remembering on, and allow_cli = 0 would turn the guard off.
+  for _, t in ipairs({
+    { "remember", 0, "op_fill: the option remember takes true or false, not 0" },
+    { "allow_cli", 0, "op_fill: the option allow_cli takes true or false, not 0" },
+    { "press_enter", "no", 'op_fill: the option press_enter takes true or false, not "no"' },
+    { "lock_after_fill", "false", 'op_fill: the option lock_after_fill takes true or false, not "false"' },
+  }) do
+    copy, fake = load_copy()
+    local before = copy.options[t[1]]
+    ok, err = pcall(copy.setup, { [t[1]] = t[2] })
+    check("setup with " .. t[1] .. " = " .. tostring(t[2]) .. ": stops", ok, false)
+    check("setup with " .. t[1] .. " = " .. tostring(t[2]) .. ": says what it takes", tostring(err):find(t[3], 1, true) ~= nil, true)
+    check("setup with " .. t[1] .. " = " .. tostring(t[2]) .. ": nothing registered", #fake.actions + #fake.binds, 0)
+    check("setup with " .. t[1] .. " = " .. tostring(t[2]) .. ": the option stays as it was", copy.options[t[1]], before)
+  end
+  -- one wrong value stops the whole call: no other option of it is taken either
+  copy, fake = load_copy()
+  ok = pcall(copy.setup, { vault = "Private", remember = 0 })
+  check("setup with one wrong value: nothing else is taken", tostring(ok) .. "/" .. tostring(copy.options.vault), "false/nil")
+  for _, options in ipairs({ { key = 0 }, { ssh_config = "relative" }, { ssh_config = "/two words" } }) do
+    copy, fake = load_copy()
+    check("invalid shortcut or config path rejected", (pcall(copy.setup, options)), false)
+    check("invalid option registers nothing", #fake.actions, 0)
+  end
+  -- the key is a text or false, and stays free to be either after it was false
+  copy, fake = load_copy()
+  ok = pcall(copy.setup, { key = false })
+  ok = ok and pcall(copy.setup, { key = "ctrl+alt+o" })
+  check("setup with a key after key = false: accepted", ok and fake.binds[1] and fake.binds[1].key, "ctrl+alt+o")
 end
 
 -- Titles ---------------------------------------------------------------------------------------
@@ -3077,22 +3157,26 @@ do
   w = { mode = RAW, fg = { name = "ssh", pid = 1045 }, ps = "ssh deploy@prod-db.example.com",
         text = "deploy@prod-db:~$ sudo true\n[sudo] password for deploy: ", op = fake_op(ITEMS_JSON), choose = first_row }
   first = w.text
+  w.choose = titled("Production DB host")
   M.run(ctx, world(w))
+  w.choose = first_row
   w.text = first .. "\ndeploy@prod-db:~$ ls\nfile-a\ndeploy@prod-db:~$ sudo -k true\n[sudo] password for deploy: \nSorry, try again.\n[sudo] password for deploy: "
   out = M.run(ctx, world(w))
-  check("R38c a later mistake by hand: the item that worked is still first",
-    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "Production DB host/last used")
-  check("R38c and typed", w.writes[1], "S3cr3t-prod-db!\r")
+  check("R38c a later mistake by hand: no refusal inferred",
+    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "No sure match for prod-db.example.com/nil")
+  check("R38c still requires selection", w.writes[1], nil)
   -- so much was printed since that the old prompt is no longer in what is read
   reset()
   w.text = first
+  w.choose = titled("Production DB host")
   M.run(ctx, world(w))
+  w.choose = first_row
   local lines = {}
   for i = 1, 200 do lines[i] = "line " .. i .. " of some long output" end
   w.text = first .. "\n" .. table.concat(lines, "\n") .. "\nSorry, try again.\n[sudo] password for deploy: "
   out = M.run(ctx, world(w))
   check("R38d the old prompt has scrolled away: no rejection is assumed",
-    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "Production DB host/last used")
+    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "No sure match for prod-db.example.com/nil")
 
   -- a pane of another Rex server: the job can't be listed, so only a complaint counts
   reset()
@@ -3140,8 +3224,8 @@ do
   w.fg, w.choose = { name = "mysql", pid = 1063 }, first_row
   w.text = first .. "\nWelcome to the MySQL monitor.\nmysql> exit\nBye\n$ mysql -h db.corp.example -u root -p\nEnter password: "
   out = M.run(ctx, world(w))
-  check("R38h run again after it worked: the remembered item is first",
-    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "MySQL root (old)/last used")
+  check("R38h a unique exact match takes priority over a different remembered choice",
+    w.picks[1].items[1].title .. "/" .. tostring(w.picks[1].items[1].detail), "MySQL root/match")
 
   -- a refusal on screen says nothing about another question: sudo after the refused mysql
   reset()
@@ -3395,8 +3479,8 @@ end
 -- R42. op can't see that the 1Password app is set up for it ("No accounts configured", as on
 -- recent macOS): the command is run again with OP_BIOMETRIC_UNLOCK_ENABLED, which then stays set
 do
-  local NO_ACCOUNTS = "[ERROR] 2026/12/11 01:18:19 No accounts configured for use with 1Password CLI."
-  local NOT_RUNNING = "[ERROR] 2026/12/11 01:18:19 connecting to desktop app: connecting to desktop app timed out,"
+  local NO_ACCOUNTS = "[ERROR] 2026/12/10 17:00:00 No accounts configured for use with 1Password CLI."
+  local NOT_RUNNING = "[ERROR] 2026/12/10 17:00:00 connecting to desktop app: connecting to desktop app timed out,"
     .. " make sure it is installed, running and CLI integration is enabled"
   -- an op that only answers when it is told to ask the app; envs keeps what each call was given
   local function shy_op(inner, envs)
@@ -3473,7 +3557,7 @@ do
   -- another failure is not answered with a second try
   reset()
   w.fg = { name = "ssh", pid = 1005 }
-  w.op = function() return broke("[ERROR] 2026/12/11 01:18:19 authorization prompt dismissed, please try again") end
+  w.op = function() return broke("[ERROR] 2026/12/10 17:00:00 authorization prompt dismissed, please try again") end
   out = M.run(ctx, world(w))
   check("R42e a cancelled approval is not tried again", lists(w), 1)
   check("R42e the message", w.picks[1].items[1].title, "1Password approval was cancelled")
@@ -3483,6 +3567,160 @@ do
   out = M.run(ctx, world(w))
   check("R42f an op that ran out of time is not tried again", lists(w), 1)
   reset()
+end
+
+do
+  local context = { service = "ssh", host = "10.0.3.11", alias = "buildbox" }
+  local function score(title, url, c)
+    return (M.score({ id = "x", title = title, urls = { { href = url } } }, c or context))
+  end
+  check("another address suppresses nickname weight", score("buildbox", "ssh://10.0.3.12"), 0)
+  check("unrelated site starting with nickname has no weight", score("unrelated", "https://buildbox.example.com"), 0)
+  check("different port does not promote even the domain",
+    score("item", "ssh://sub.db.example:2222", { host = "db.example", service = "ssh" }), 0)
+  check("short ssh name in title alone", M.rank({ { id = "x", title = "Old mail password" } },
+    { host = "mail", service = "ssh" })[1].match, false)
+  check("API key gets no ranking boost for a bare nickname",
+    (M.score({ id = "x", title = "buildbox", category = "API_CREDENTIAL" }, context)), 0)
+  check("scp port", M.parse_command("scp", "scp -P 2022 host:/src .").port, "2022")
+  check("sftp config", M.parse_command("sftp", "sftp -F none host").config, "none")
+  local attempts = 0
+  local function missing()
+    attempts = attempts + 1
+    return broke("unavailable")
+  end
+  M.read_secret({ exec = missing }, "op", { id = "x", vault = { id = "v" } }, "password")
+  check("unexpected read error never requests the full item", attempts, 1)
+end
+
+-- Review regressions. Re-enter at each point where Rex can yield.
+do
+  local function ssh()
+    return { fg = { name = "ssh", pid = 710 }, ps = "ssh deploy@prod-db.example.com",
+             text = "deploy@prod-db.example.com's password: ", op = fake_op(ITEMS_JSON), choose = first_row }
+  end
+  for _, stage in ipairs({ "approval", "picker", "write" }) do
+    reset()
+    local w, second = ssh(), ssh()
+    local function again()
+      local out = M.run(ctx, world(second))
+      check(stage .. ": second fill refused", out.typed, false)
+      check(stage .. ": no second op session", op_calls(second), 0)
+      check(stage .. ": no second picker", #second.picks, 0)
+      check(stage .. ": no second write", #second.writes, 0)
+    end
+    if stage == "approval" then
+      w.on_exec = function(argv) if argv[3] == "list" then again() end end
+    elseif stage == "picker" then
+      w.choose = function(r) again(); return first_row(r) end
+    else
+      w.on_call = function(method) if method == "write" then again() end end
+    end
+    check(stage .. ": first fill works", M.run(ctx, world(w)).typed, true)
+    check(stage .. ": single write", #w.writes, 1)
+    check(stage .. ": re-entry was tested", type(second.execs), "table")
+  end
+  reset()
+  local w = ssh()
+  w.choose = function() return nil, "cancelled" end
+  check("cancel before choosing", M.run(ctx, world(w)).typed, false)
+  check("cancel releases fill guard", M.run(ctx, world(ssh())).typed, true)
+
+  reset()
+  w = ssh()
+  w.ps = "ssh -p 2222 deploy@prod-db.example.com"
+  check("default-port login withheld at port 2222", M.run(ctx, world(w)).typed, false)
+  check("non-default port is visible", w.picks[1].title, "Type password for ssh deploy@prod-db.example.com:2222")
+  w.op = fake_op((ITEMS_JSON:gsub("ssh://prod%-db.example.com", "ssh://prod-db.example.com:2222")))
+  check("explicit matching port works", M.run(ctx, world(w)).typed, true)
+  check("saved pick is port-specific", read_file(STATE):find("|port=2222", 1, true) ~= nil, true)
+  w.fg.pid, w.ps = 711, "ssh -p 2223 deploy@prod-db.example.com"
+  check("another port cannot recall that pick", M.run(ctx, world(w)).typed, false)
+  for _, host in ipairs({ "localhost", "localhost.", "127.0.0.1", "127.0.1.1", "::1" }) do
+    local c = { host = host, alias = "db", service = "ssh" }
+    check("no saved key on " .. host, M.signature(c, "password"), nil)
+    check("no match on " .. host, M.rank({ { id = "x", title = "db", urls = { { href = host } } } }, c)[1].match, false)
+  end
+  check("psql port", M.parse_command("psql", "psql -p 5444 -h db").port, "5444")
+  check("mysql port", M.parse_command("mysql", "mysql -P3307 -h db").port, "3307")
+  check("docker port", M.parse_command("docker", "docker login registry.example:8443").port, "8443")
+  check("git port", M.classify("Password for 'https://octo@github.com:8443':").port, "8443")
+  check("IPv6 port", M.parse_command("mongosh", "mongosh --host [::1]:27018").port, "27018")
+
+  reset()
+  w = ssh()
+  w.ps = "ssh -F /tmp/unknown-conf deploy@prod-db.example.com"
+  check("custom ssh config: no automatic selection", M.run(ctx, world(w)).typed, false)
+  check("custom ssh config: no arbitrary file evaluation", table.concat(w.execs):find("/usr/bin/ssh", 1, true), nil)
+  w.ps = "ssh -F none -J proxy.example -o Port=2223 -l deploy prod-db"
+  w.sshg = "hostname prod-db.example.com\nport 2223\n"
+  M.run(ctx, world(w))
+  check("ssh settings: include user, port, jump and config", w.execs[4],
+    "/usr/bin/ssh -G -F none -l deploy -p 2223 -J proxy.example -- prod-db")
+  w = ssh()
+  w.sshg = false
+  check("failed lookup cannot promote an item", M.run(ctx, world(w)).typed, false)
+  w = ssh()
+  w.fg.name, w.ps = "python3", "python3 app.py"
+  check("SSH wording alone never selects", M.run(ctx, world(w)).typed, false)
+  check("SSH wording alone names actual program", w.picks[1].title, "Can't verify this prompt. Type password inside python3")
+  w.choose = titled("Production DB host")
+  check("SSH wording alone permits deliberate choice", M.run(ctx, world(w)).typed, true)
+  check("SSH wording alone is never saved", read_file(STATE), "")
+  reset()
+  w = ssh()
+  w.mode, w.choose = RAW, titled("Production DB host")
+  local fake = w.op
+  w.op = function(argv) if argv[2] == "read" then return ran("~example") end; return fake(argv) end
+  check("ssh escape prefix refused in raw mode", M.run(ctx, world(w)).typed, false)
+  check("ssh escape prefix: no write", #w.writes, 0)
+
+  reset()
+  w = ssh()
+  w.fg = { name = "docker-tools", invoked_path = "/usr/local/bin/docker", pid = 100 }
+  w.ps, w.text = "docker login -u deploy registry.example", "Password: "
+  local env = world(w)
+  local c = M.context(env, M.snapshot(env, ctx.block_id), ctx)
+  check("docker symlink", c.host, "registry.example")
+  check("German Git username", M.classify("Benutzername für 'https://github.com':").kind, "username")
+  check("German Git password", M.classify("Passwort für 'https://octo@github.com':").host, "github.com")
+  check("Hebrew code", M.classify("קוד אימות:").kind, "otp")
+  for _, message in ipairs({ "scp: path: Permission denied", "ERROR: invalid input syntax", "Unauthorized access prohibited" }) do
+    reset()
+    w = ssh()
+    M.run(ctx, world(w))
+    w.text = w.text .. "\n" .. message .. "\n" .. w.text
+    M.run(ctx, world(w))
+    check("ordinary output is not a rejection: " .. message, w.picks[1].items[1].detail, "last used")
+  end
+  reset()
+  w = ssh()
+  M.run(ctx, world(w))
+  w.text = w.text .. "\nEssayez de nouveau.\n" .. w.text
+  check("localized refusal", M.run(ctx, world(w)).typed, false)
+  reset()
+  w = { fg = { name = "git", pid = 901 }, ps = "git fetch", text = "Password for 'https://octo@github.com': ",
+        op = fake_op(ITEMS_JSON), choose = first_row }
+  M.run(ctx, world(w))
+  w.mode, w.fg.pid = ECHO, 902
+  w.text = w.text .. "\nfatal: Authentication failed\nUsername for 'https://github.com': "
+  check("intervening Git username", M.run(ctx, world(w)).kind, "username")
+  w.mode = HIDDEN
+  w.text = w.text .. "octo\nPassword for 'https://octo@github.com': "
+  check("Git password refusal survives username", M.run(ctx, world(w)).typed, false)
+  check("Git password refusal is marked", row(w.picks[1], "GitHub").detail, "just tried")
+end
+
+do
+  local function fields(json)
+    return M.read_secret({ exec = function() return ran(json) end }, "op", { id = "fake" }, "password")
+  end
+  local value, message, hint = fields('{"fields":[{"type":"CONCEALED","label":"Pin","value":"one"},{"type":"CONCEALED","label":"Token","value":"two"}]}')
+  check("ambiguous concealed fields return nothing", value, nil)
+  check("ambiguity gives field labels alone", hint, "Check these fields in 1Password: Pin, Token")
+  check("one concealed fallback", (fields('{"fields":[{"type":"CONCEALED","value":"one"}]}')), "one")
+  check("empty password does not select another secret",
+    (fields('{"fields":[{"purpose":"PASSWORD","value":""},{"type":"CONCEALED","value":"token"}]}')), nil)
 end
 
 os.remove(STATE)

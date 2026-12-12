@@ -1,3 +1,5 @@
+-- Copyright 2026 Yossi Elkrief (MaTriXy)
+-- SPDX-License-Identifier: Apache-2.0
 -- End-to-end tests for op_fill with the real ssh client (alone, through a jump host, started by
 -- git), with the real ssh-add and a private agent, and with stand-ins for an ssh client inside a
 -- session and for tmux. The op CLI is a stand-in and the command palette is scripted, as in
@@ -148,6 +150,7 @@ end
 
 local function reset(options)
   M.options.op = FAKE_OP
+  M.options.ssh_config = D .. "/ssh_config"
   M.options.state_file = STATE
   M.options.remember = true
   M.options.press_enter = true
@@ -246,20 +249,20 @@ check("4 ssh sent one password to the server", count(read_file(SSHD_LOG), "Faile
 reset()
 check("5 the terminal is raw", start('FAKE_PROMPT="[sudo] password for deploy: " ' .. SESSION .. "deploy@prod-db.example.com", "raw"), true)
 check("5 Rex names the program ssh", fg_name(), "ssh")
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("5 one list and no other question", #env.picks, 1)
 check("5 title", env.picks[1].title, "Can't verify this prompt. Type password for sudo deploy@prod-db.example.com")
-check("5 first row", env.picks[1].items[1].title, "Production DB host")
-check("5 it is marked", env.picks[1].items[1].detail, "match")
+check("5 first row is a notice", env.picks[1].items[1].id, "op_fill:none")
+check("5 no items are marked", marks(env.picks[1]), 0)
 check("5 typed", out.typed, true)
 check("5 the far side received it", got_sha(), sha_of("S3cr3t-prod-db!"))
-check("5 remembered for the host of the ssh", read_file(STATE):find("password|sudo|deploy|prod-db.example.com", 1, true) ~= nil, true)
+check("5 raw prompts are never remembered", read_file(STATE), "")
 
 -- 6. inside a session: the far side rejects the password and asks again -------------------------
 reset()
 check("6 the terminal is raw", start('FAKE_RETRY=1 FAKE_PROMPT="[sudo] password for deploy: " ' .. SESSION .. "deploy@prod-db.example.com", "raw"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("6 first answer typed", out.typed, true)
 check("6 the far side received it", got_sha("FIRST"), sha_of("S3cr3t-prod-db!"))
@@ -308,7 +311,7 @@ check("8 not remembered", read_file(STATE), "")
 -- 9. inside a session: a second request with nothing printed since does not type twice -----------
 reset({ press_enter = false })
 check("9 the terminal is raw", start('FAKE_PROMPT="[sudo] password for deploy: " ' .. SESSION .. "deploy@prod-db.example.com", "raw"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("9 typed without Return", out.typed, true)
 env = env_with(first_item)
@@ -511,7 +514,7 @@ reset()
 check("19b hidden prompt", start(WAITING .. "-n deploy@prod-db.example.com cat | " .. ASK .. "ssh", "hidden"), true)
 env = env_with(first_item)
 out = M.run(ctx, env)
-check("19b first row", env.picks[1].items[1].title, "Rex can't check the host this prompt names")
+check("19b first row", env.picks[1].items[1].title, "Check which program is asking before choosing an item")
 check("19b nothing is marked", marks(env.picks[1]), 0)
 check("19b Return alone types nothing", out.typed, false)
 
@@ -523,7 +526,7 @@ check("20 the prompt reads like one of ssh", last_line(), "deploy@prod-db.exampl
 env = env_with(first_item)
 out = M.run(ctx, env)
 check("20 one list and no other question", #env.picks, 1)
-check("20 first row", env.picks[1].items[1].title, "Rex can't check the host this prompt names")
+check("20 first row", env.picks[1].items[1].title, "Check which program is asking before choosing an item")
 check("20 nothing is marked", marks(env.picks[1]), 0)
 check("20 Return alone types nothing", out.typed, false)
 
@@ -540,12 +543,12 @@ front = fg_name()
 local snap21 = M.snapshot({ call = rex.block.call }, B)
 local c21 = M.context({ call = rex.block.call, exec = rex.exec }, snap21, ctx)
 check("21 the program that counts is the ssh on the inner terminal (Rex names: " .. front .. ")", c21.program, "ssh")
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("21 one list and no other question", #env.picks, 1)
 check("21 title", env.picks[1].title, "Can't verify this prompt. Type password for ssh deploy@prod-db.example.com")
-check("21 first row", env.picks[1].items[1].title .. "/" .. tostring(env.picks[1].items[1].detail), "Production DB host/match")
-check("21 typed with one Return", out.typed, true)
+check("21 first row is a notice", env.picks[1].items[1].id, "op_fill:none")
+check("21 typed after picking by hand", out.typed, true)
 check("21 the inner ssh sent it to its server",
   wait_for(function() return count(read_file(SSHD_LOG), "Failed password for") == 1 end, 8), true)
 send("\003")

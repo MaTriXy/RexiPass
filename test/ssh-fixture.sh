@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 Yossi Elkrief (MaTriXy)
+# SPDX-License-Identifier: Apache-2.0
 # Builds a private ssh setup for test/live_ssh.lua in the folder given as $1.
 #
 # Nothing listens on the network and nothing of yours is touched. The ssh client in the test

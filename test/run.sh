@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Yossi Elkrief (MaTriXy)
+# SPDX-License-Identifier: Apache-2.0
 # Runs the tests. They run inside Rex's own Lua, so Rex has to be installed and its server running.
 #
 #   test/run.sh unit       the unit tests: stand-ins for everything, nothing is typed anywhere
@@ -16,6 +18,10 @@
 set -eu
 
 what="${1:-unit}"
+case "$what" in
+  unit|live|live-ssh|mutate|all) ;;
+  *) echo "usage: test/run.sh unit|live|live-ssh|mutate|all" >&2; exit 2 ;;
+esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
 REX="${REX:-}"
@@ -37,7 +43,9 @@ cleanup() {
   if [ -n "$fixture" ]; then rm -rf "$fixture"; fi
   rm -f "$root/test/state.tmp.json" "$root/test/state.unit.tmp.json" "$root/test/fake-op.log"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 session="${OP_FILL_SESSION:-}"
 block="${OP_FILL_BLOCK:-}"
@@ -93,5 +101,4 @@ case "$what" in
   live-ssh) live_ssh ;;
   mutate) mutate ;;
   all) unit; live; live_ssh ;;
-  *) echo "usage: test/run.sh unit|live|live-ssh|mutate|all" >&2; exit 2 ;;
 esac

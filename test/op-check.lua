@@ -1,3 +1,5 @@
+-- Copyright 2026 Yossi Elkrief (MaTriXy)
+-- SPDX-License-Identifier: Apache-2.0
 -- Checks how the real 1Password CLI behaves when Rex starts it, which is what op_fill relies on.
 --
 -- It reads no passwords and prints no titles, user names or addresses. It asks 1Password how

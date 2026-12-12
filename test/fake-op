@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 Yossi Elkrief (MaTriXy)
+# SPDX-License-Identifier: Apache-2.0
 # Stand-in for the 1Password CLI, used only by the tests. Fixture data, no real vault.
 # Error texts follow op 2.43.0. FAKE_OP_ITEMS names another list of items.
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -6,7 +8,7 @@ printf '%s\n' "$*" >> "$here/fake-op.log"
 
 # FAKE_OP_SHY=1: like op on recent macOS, it sees no account until it is told to ask the app.
 if [ "${FAKE_OP_SHY:-}" = "1" ] && [ "${OP_BIOMETRIC_UNLOCK_ENABLED:-}" != "true" ]; then
-  echo "[ERROR] 2026/12/11 01:18:19 No accounts configured for use with 1Password CLI." >&2
+  echo "[ERROR] 2026/12/10 17:00:00 No accounts configured for use with 1Password CLI." >&2
   exit 1
 fi
 

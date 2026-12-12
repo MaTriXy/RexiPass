@@ -1,3 +1,5 @@
+# Copyright 2026 Yossi Elkrief (MaTriXy)
+# SPDX-License-Identifier: Apache-2.0
 """Shows a prompt the way a real program would, reads one answer, and reports a hash of it.
 
 usage: prompt.py MODE KEY

@@ -1,3 +1,5 @@
+// Copyright 2026 Yossi Elkrief (MaTriXy)
+// SPDX-License-Identifier: Apache-2.0
 /* Test helper: stands in for programs whose real versions need a server to talk to.
  *
  * The fixture builds it twice: as "ssh" and as "tmux", so Rex reports it the way it reports

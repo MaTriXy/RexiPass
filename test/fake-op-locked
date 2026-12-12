@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 Yossi Elkrief (MaTriXy)
+# SPDX-License-Identifier: Apache-2.0
 # Stand-in for an op that is not connected to the desktop app.
 echo "[ERROR] 2026/12/10 17:00:00 connecting to desktop app: read: connection reset, make sure the CLI integration is enabled" >&2
 exit 1

@@ -15,53 +15,21 @@
 -- Then press the key (default ctrl+cmd+p) at a password prompt, or pick
 -- "1Password: Fill Password…" in the command palette.
 --
--- What it does
---   1. Looks at the focused terminal: is it waiting for hidden input, which program gets what is
---      typed, and what the prompt line says (user, host, service).
---   2. Lists your 1Password items (titles, usernames, vault names and URLs only). When exactly one
---      item is saved for the host and user that are asking, or you picked one for this prompt
---      before, it goes on the first row, so Return types it. Otherwise the first row is a notice,
---      and you pick or search. A prompt that names no server (mysql -u root -p, sudo started by
---      make) is never typed on one Return: the item used last is listed second.
---   3. After you pick, reads that item's password, code or username (an item with no field called
---      password is read whole and its first hidden field is used), checks that the same prompt is
---      still waiting for the same program, and types it.
+-- How it works
+--   The list uses item metadata. Return fills a suggested item or does nothing on a notice.
+--   Check the destination and account before selecting. A saved choice is only a hint.
+--   When Rex cannot verify a prompt, choose manually. Typed text may be visible there.
+--   After selection, the plugin reads the requested field and rechecks the terminal.
+--   For a missing password field it may read the whole selected item. It refuses to guess
+--   between multiple concealed fields. It does not copy the value to the clipboard.
 --
--- The password goes from the op CLI straight to the terminal. It is never put on the clipboard,
--- on a command line, in an environment variable or in a file.
+-- Trust boundary
+--   Programs with Rex access can invoke actions and answer the list. Connected clients can
+--   receive the list. A CLI approval can remain valid until sign-out, including while choosing.
+--   Keep lock_after_fill enabled. If sign-out fails, lock 1Password yourself.
+--   See README.md and SECURITY.md before use, especially in shared or automated sessions.
 --
--- Who can start it
---   Any program running as you that can reach the Rex server (every program in a pane, coding
---   agents included) can start this action, choose the pane and report itself as a key press.
---   Rex's API also lets a connected client answer the list. The step such a program cannot do
---   for you is 1Password's own approval. That is why lock_after_fill is on by default: every
---   fill then needs a fresh approval. Turn it off only if nothing untrusted runs in your panes.
---
--- What a prompt says is not proof
---   A server chooses the words of the prompts ssh shows for it, and inside a session anything can
---   print a line. So an item is matched to the program that gets what is typed, not to the host
---   the prompt names. At a prompt that reads a line, that program is found by looking at which
---   processes of the job have the terminal open (ps and lsof). When it is an ssh, the host is
---   the one that ssh was started for; when that and the prompt disagree you are asked first,
---   with Cancel as the first row. When more than one program could get the answer (ssh host
---   pg_dump | psql, with both reading the terminal), the first row says that Rex can't tell, and
---   nothing is typed on one Return.
---
--- Where it can't be sure
---   Inside an ssh session, and inside tmux, screen or mosh, Rex only sees the program in front,
---   so it can't tell whether the far side is really asking for a password. The list title then
---   starts with "Can't verify this prompt", and what you pick is typed as it is: on screen, if
---   the far side is not hiding input. Inside tmux the last line on screen is its status line, so
---   expect one extra question there. Inside tmux and screen no item is suggested or remembered:
---   you pick or search every time.
---   A key passphrase that ssh asks for while it connects (ssh, scp, sftp, git) is never typed on
---   one Return and never remembered: a server can make ssh show the same words. ssh-add's own
---   question is filled like any other.
---   Programs that root runs (sudo ssh, anything in a root shell) can't be looked into. One such
---   program alone is taken to ask for itself; when an ssh shares its job with another program
---   there, the first row is a notice and you pick by hand.
---
--- Written against Rex 1.0.1 (rex.block.call, rex.exec, rex.ui.pick).
+-- Tested with Rex server 1.0.1 (rex.block.call, rex.exec, rex.ui.pick).
 
 local M = {}
 
@@ -70,6 +38,7 @@ local TERM = "com.superlogical.terminal"
 M.options = {
   key             = "ctrl+cmd+p", -- the shortcut; false binds nothing
   op              = nil,          -- path of the op binary; found automatically when nil
+  ssh_config      = nil,          -- trusted absolute -F path, if needed
   op_env          = nil,          -- extra environment for op, such as { OP_CONFIG_DIR = "/some/folder" }
   account         = nil,          -- passed to op as --account
   vault           = nil,          -- only offer items from this vault
@@ -80,8 +49,7 @@ M.options = {
   remember        = true,         -- remember which item you picked for a prompt: saves what was asked
                                   -- (password or code), the service or program, the user and the host
                                   -- next to the item id (never a secret)
-  lock_after_fill = true,         -- end the op session after every use, so each fill needs a fresh
-                                  -- 1Password approval; false leaves it open for 1Password's 10 minutes
+  lock_after_fill = true,         -- request CLI sign-out after each use
   allow_cli       = false,        -- false refuses a plain "rex do op_fill". A guard against accidents, not
                                   -- a lock: the caller reports its own origin ("rex do --origin key" passes)
   state_file      = nil,          -- defaults to ~/.config/rex/op_fill_state.json
@@ -127,7 +95,13 @@ local PASSWORD_WORDS = { "password", "passphrase", "pass phrase", "passwort", "k
                          "contrase", "contrasena", "senha", "wachtwoord", "пароль", "סיסמה", "密码",
                          "パスワード" }
 local OTP_WORDS = { "verification code", "one-time", "one time", "otp", "totp", "hotp", "2fa", "two-factor",
-                    "passcode", "authenticator", "mfa code", "security code" }
+                    "passcode", "authenticator", "mfa code", "security code",
+                    "bestätigungscode", "verifizierungscode", "einmalcode", "código de verificación",
+                    "codigo de verificacion", "code de vérification", "確認コード",
+                    "認証コード", "קוד אימות" }
+-- Words that ask for a user name at the start of a prompt, other than the English ones.
+local USERNAME_WORDS = { "benutzername", "anmeldename", "usuario", "nombre de usuario", "nom d'utilisateur", "utilisateur",
+                         "ユーザー名", "שם משתמש" }
 -- Hidden prompts that want something other than a login password (a security key, a smart card).
 local PIN_WORDS = { "pin", "pkcs#11" }
 
@@ -186,6 +160,11 @@ function M.split_url(url)
   if user == "" then user = nil end
   if host == "" then host = nil end
   return user, host and host:lower() or nil
+end
+
+local function url_port(url)
+  local host = tostring(url or ""):gsub("^%a[%w+.-]*://", ""):gsub("[/?#].*$", ""):gsub("^.*@", "")
+  return host:match("^%[[^%]]+%]:(%d+)$") or host:match("^[^:]+:(%d+)$")
 end
 
 -- Reading the prompt -------------------------------------------------------------------------
@@ -259,6 +238,7 @@ classify_line = function(line, inner)
   if url then
     c.kind, c.service = "password", "git"
     c.user, c.host = M.split_url(url)
+    c.port = url_port(url)
     return c
   end
 
@@ -266,6 +246,19 @@ classify_line = function(line, inner)
   if url then
     c.kind, c.service = "username", "git"
     c.user, c.host = M.split_url(url)
+    c.port = url_port(url)
+    return c
+  end
+
+  -- git words these two in the language of the system ("Passwort f\195\188r 'https://...': ",
+  -- "Benutzername f\195\188r 'https://...': "; in Japanese the address comes first). The address in
+  -- quotes reads the same in all of them, and a password word says which of the two it is.
+  url = line:match("'(https?://[^']+)'")
+  if url then
+    c.kind = contains_word(l, PASSWORD_WORDS) and "password" or "username"
+    c.service = "git"
+    c.user, c.host = M.split_url(url)
+    c.port = url_port(url)
     return c
   end
 
@@ -309,6 +302,12 @@ classify_line = function(line, inner)
      or l:find("^[%w%._%-]+ login:$") then
     c.kind = "username"
     return c
+  end
+  for _, word in ipairs(USERNAME_WORDS) do
+    if l:sub(1, #word) == word then
+      c.kind = "username"
+      return c
+    end
   end
 
   return c
@@ -406,15 +405,24 @@ function M.parse_command(name, argline)
     end
     for _, opt in ipairs(opts) do
       local flag, value = opt[1], opt[2]
+      if flag == "F" then out.config = value end
+      if flag == "J" then out.jump = value end
       if flag == "l" then out.user = value end
+      if flag == "p" then out.port = value end
       if flag == "i" then key_file(value) end
       if flag == "W" then out.forward = true end
       if flag == "o" then
         local k, v = value:match("^([^=]*)=(.*)$")
         k, v = lower(k), v or ""
         if k == "user" and v ~= "" then out.user = v end
+        if k == "port" and v ~= "" then out.port = v end
         if k == "identityfile" and v ~= "" then key_file(v) end
-        if k == "hostname" then out.hostname = host_value(v) end
+        if k == "hostname" then
+          out.hostname = host_value(v)
+          if not out.hostname or out.hostname ~= lower(v) then return {} end
+        end
+        if k == "proxyjump" then out.jump = v end
+        if k == "canonicalizehostname" or k == "tag" then return {} end
         if k == "hostkeyalias" then out.key_alias = host_value(v) end
         -- A command given as an option has spaces in it, and ps can't show where it ends. "none"
         -- is one word and means no command: scp starts its ssh with -oRemoteCommand=none.
@@ -432,10 +440,29 @@ function M.parse_command(name, argline)
       local user, host = M.split_url(words[1])
       out.user = out.user or user
       out.host = host
+      out.port = out.port or url_port(words[1])
     end
   elseif SSH_FAMILY[name] then -- scp, sftp, rsync: [user@]host:path, or a scheme://[user@]host URI
     local values = name == "sftp" and "BbcDFiJloPRSsX" or name == "scp" and "cDFiJloPSX" or "eBTfM"
-    for _, t in ipairs((scan(toks, values))) do
+    local words, opts = scan(toks, values)
+    if name == "sftp" or name == "scp" then
+      for _, opt in ipairs(opts) do
+        local flag, value = opt[1], opt[2]
+        if flag == "P" then out.port = value end
+        if flag == "F" then out.config = value end
+        if flag == "J" then out.jump = value end
+        if flag == "o" then
+          local key, v = value:match("^([^=]+)=(.+)$")
+          key = lower(key)
+          if key == "port" then out.port = v
+          elseif key == "user" then out.user = v
+          elseif key == "hostname" then out.hostname = lower(v)
+          elseif key == "proxyjump" then out.jump = v
+          elseif key == "proxycommand" then return {} end
+        end
+      end
+    end
+    for _, t in ipairs(words) do
       local user, host
       if t:find("^%a[%w+.-]*://") then
         user, host = M.split_url(t)
@@ -452,7 +479,8 @@ function M.parse_command(name, argline)
         if not host and name == "sftp" and not t:find("/", 1, true) then user, host = M.split_url(t) end
       end
       if host and plausible_host(host:lower()) then
-        out.user, out.host = user, host:lower()
+        out.user, out.host = out.user or user, host:lower()
+        if t:find("^%a[%w+.-]*://") then out.port = out.port or url_port(t) end
         break
       end
     end
@@ -467,6 +495,7 @@ function M.parse_command(name, argline)
     local function host_of(v)
       v = tostring(v or "")
       if kind == "mongodb" then v = v:gsub("^[%w_%-]+/", ""):gsub(",.*$", "") end
+      out.port = out.port or url_port(v)
       local _, h = M.split_url(v)
       return h
     end
@@ -475,9 +504,16 @@ function M.parse_command(name, argline)
       local t = toks[i]
       t = t:match("^%-%-dbname=(%a[%w+.-]*://.+)$") or t:match("^%-%-uri=(%a[%w+.-]*://.+)$") or t
       local k, v = t:match("^%-%-([%w%-]+)=(.*)$")
+      local port_flag = kind == "mysql" and "-P" or (kind ~= "mongodb" and "-p" or nil)
       if k then
         if k == "host" then out.host = host_of(v) end
         if k == "user" or k == "username" then out.user = v end
+        if k == "port" then out.port = v:match("^%d+$") end
+      elseif t == "--port" or (port_flag and t == port_flag) then
+        out.port = (toks[i + 1] or ""):match("^%d+$")
+        i = i + 1
+      elseif port_flag and t:sub(1, 2) == port_flag and t:find("^%-%a%d+$") then
+        out.port = t:sub(3)
       elseif t == "-h" or t == "--host" then
         out.host = host_of(toks[i + 1])
         i = i + 1
@@ -494,8 +530,10 @@ function M.parse_command(name, argline)
       elseif t:match("^%a[%w+.-]*://") then
         local user, host = M.split_url(t)
         out.user, out.host = out.user or user, out.host or host
+        out.port = out.port or url_port(t)
       elseif kind == "postgres" then -- psql "host=db1 user=app dbname=x" arrives as separate words
         local ck, cv = t:match("^(%l+)=(.+)$")
+        if ck == "port" then out.port = cv:match("^%d+$") end
         if ck == "host" then out.host = out.host or cv:lower() end
         if ck == "user" then out.user = out.user or cv end
       elseif kind == "mongodb" and not out.address and t:sub(1, 1) ~= "-" then
@@ -547,7 +585,7 @@ function M.parse_command(name, argline)
         out.user = t:match("=(.*)$")
       elseif t:sub(1, 1) ~= "-" then
         local _, registry = M.split_url(t) -- drops https://, the path and the port
-        out.host = registry
+        out.host, out.port = registry, url_port(t)
       end
       i = i + 1
     end
@@ -685,6 +723,25 @@ local function program_name(args)
   local name = first:match("([^/]+)$") or ""
   name = name:gsub("^%((.*)%)$", "%1"):gsub("^%-", "")
   return lower(name)
+end
+
+-- The program in front, by the name this file knows it under. Rex's name is the file that runs:
+-- "docker-tools" for a docker command that is a link to that file, "python" or "node" for a tool
+-- written as a script. For the tools whose command line is read here, the name the program was
+-- started under (invoked_path, argv0) or the script it runs (script) says which one it is.
+local function front_name(fg)
+  local name = lower(fg and fg.name)
+  if type(fg) ~= "table" or DB_CLIENTS[name] or SSH_FAMILY[name] or OTHER_SERVICES[name] or SHELLS[name]
+     or MULTIPLEXERS[name] then
+    return name
+  end
+  -- argv0 can be a whole line ("npm run dev"): its first word is the program.
+  for _, path in ipairs({ fg.script or false, fg.invoked_path or false, fg.argv0 or false }) do
+    local first = type(path) == "string" and path:match("^(%S+)") or ""
+    local alt = lower(first:match("([^/]+)$"))
+    if DB_CLIENTS[alt] or alt == "docker" or alt == "npm" or alt == "gh" then return alt end
+  end
+  return name
 end
 
 -- The processes of the job in front: the program Rex names first, then the rest of its process
@@ -846,7 +903,7 @@ end
 
 -- Who can get what is typed right now, as the text M.context keeps in c.standing.
 function M.standing(env, snap, ctx)
-  local _, _, standing = job_and_look(env, snap, lower(snap.fg and snap.fg.name), server_name(ctx))
+  local _, _, standing = job_and_look(env, snap, front_name(snap.fg), server_name(ctx))
   return standing
 end
 
@@ -865,26 +922,45 @@ local function ssh_facts(env, name, args, asked)
   local f = { arg = a.host, dest = a.host, user = a.user, names = { [a.host] = true }, keys = {},
               forward = a.forward and true or false }
   for _, k in ipairs(a.keys or {}) do f.keys[k] = true end
-  local settings = asked.answers[a.host]
+  local argv = { "/usr/bin/ssh", "-G" }
+  local function option(flag, value)
+    if value then argv[#argv + 1] = flag; argv[#argv + 1] = value end
+  end
+  -- Match exec can run commands while loading a config file. Only evaluate
+  -- the user's default config, a disabled config, or an explicitly trusted file.
+  if a.config and a.config ~= "none" and a.config ~= "/dev/null"
+      and (a.config ~= M.options.ssh_config or not a.config:match("^/")) then return nil end
+  if not plausible_host(a.host) or (a.hostname and not plausible_host(a.hostname)) or (a.user and not a.user:match("^[%w_.@+-]+$"))
+      or (a.port and not a.port:match("^%d+$")) or (a.jump and not a.jump:match("^[%w_.@,:+%[%]%-]+$")) then return nil end
+  option("-F", a.config)
+  option("-l", a.user)
+  option("-p", a.port)
+  option("-J", a.jump)
+  option("-o", a.hostname and ("HostName=" .. a.hostname))
+  option("--", a.host)
+  local cache_key = table.concat(argv, "\0")
+  local settings = asked.answers[cache_key]
   if settings == nil then
     if asked.count >= MAX_LOOKUPS then return nil end
     asked.count = asked.count + 1
-    local g = env.exec({ "/usr/bin/ssh", "-G", "--", a.host }, { timeout = 3 })
+    local g = env.exec(argv, { timeout = 3 })
     settings = (g and g.ok and type(g.stdout) == "string") and g.stdout or false
-    asked.answers[a.host] = settings
+    asked.answers[cache_key] = settings
   end
-  if settings then
-    local g = { stdout = settings }
+  if not settings then return nil end
+  do
     local function setting(key)
-      return g.stdout:match("\n" .. key .. " ([^\n]+)") or g.stdout:match("^" .. key .. " ([^\n]+)")
+      return settings:match("\n" .. key .. " ([^\n]+)") or settings:match("^" .. key .. " ([^\n]+)")
     end
     local hostname = setting("hostname")
-    if hostname and plausible_host(hostname:lower()) then f.dest = hostname:lower() end
+    if not hostname or not plausible_host(hostname:lower()) then return nil end
+    f.dest = hostname:lower()
+    f.port = setting("port")
     f.config_user = setting("user")
     local key_alias = setting("hostkeyalias")
     if key_alias then f.names[key_alias:lower()] = true end
     local home = os.getenv("HOME") or ""
-    for k in ("\n" .. g.stdout):gmatch("\nidentityfile ([^\n]+)") do
+    for k in ("\n" .. settings):gmatch("\nidentityfile ([^\n]+)") do
       f.keys[(k:gsub("^~/", function() return home .. "/" end))] = true
     end
   end
@@ -892,6 +968,8 @@ local function ssh_facts(env, name, args, asked)
   if a.hostname then f.dest = a.hostname end
   if a.key_alias then f.names[a.key_alias] = true end
   f.names[f.dest] = true
+  if a.port then f.port = a.port end
+  if not tostring(f.port or ""):find("^%d+$") or f.port == "22" then f.port = nil end
   return f
 end
 
@@ -915,7 +993,7 @@ function M.context(env, snap, ctx)
   -- front, which inside an ssh session is not the program that is asking.
   c.named = (c.service or c.host) and true or false
   local fg = snap.fg or {}
-  local name = lower(fg.name)
+  local name = front_name(fg)
   local remote = server_name(ctx)
   local function conflict(why)
     c.conflict = c.conflict or why
@@ -1090,8 +1168,8 @@ function M.context(env, snap, ctx)
           local f = facts(p)
           if not f then
             all_read = false
-          elseif not places[f.dest] then
-            places[f.dest] = true
+          elseif not places[f.dest .. "|" .. (f.port or "")] then
+            places[f.dest .. "|" .. (f.port or "")] = true
             where[#where + 1] = f.dest
           end
         end
@@ -1192,8 +1270,10 @@ function M.context(env, snap, ctx)
         if other then
           conflict(the_ssh(asker) .. " goes to " .. asker.dest .. ", but the prompt names " .. other)
         elseif c.host or may_guess then
-          c.alias, c.host = asker.arg, asker.dest
-          c.user = c.user or asker.user or asker.config_user
+          c.alias, c.host, c.port = asker.arg, asker.dest, asker.port
+          local login = asker.user or asker.config_user
+          if local_read and c.user and login and c.user ~= login then doubt("The prompt names a different ssh user") end
+          c.user = (local_read and login) or c.user or login
           c.vouched = true
           c.service = c.service or "ssh"
         elseif local_read then
@@ -1224,15 +1304,25 @@ function M.context(env, snap, ctx)
     end
 
     own = asking ~= nil
+    if asking and asking ~= job[1] then
+      name = asking.name
+      c.program = name
+    end
+    if local_read and asking and ((c.service == "ssh" and not SSH_FAMILY[name])
+        or (c.service == "doas" and name ~= "doas")
+        or (c.service == "ssh-key" and name ~= "ssh-add")
+        or (c.service == "git" and not (name == "git" or name:match("^git%-remote%-https?$")))
+        or (c.host and not c.service and not c.vouched)) then
+      c.unverified, c.service, c.named = true, nil, false
+      c.host, c.user, c.port = nil, nil, nil
+      doubt("Check which program is asking before choosing an item")
+    end
     if asking then
-      if asking ~= job[1] then
-        name = asking.name
-        c.program = name
-      end
       if DB_CLIENTS[name] or name == "su" or name == "docker" then
         local a = M.parse_command(name, asking.args)
         if not c.host and a.host then
           c.host, c.vouched = a.host, true -- read from this program's own command line
+          c.port = a.port
           if a.hub then c.wide, c.place = { "docker.com", "docker.io" }, "Docker Hub" end
         end
         c.user = c.user or a.user
@@ -1297,6 +1387,14 @@ end
 
 -- Matching items -----------------------------------------------------------------------------
 
+local LOOPBACK = set("localhost localhost.localdomain ip6-localhost 127.0.0.1 ::1 0.0.0.0")
+-- A name for "this machine" that every local service, container and tunnel shares.
+local function is_loopback(name)
+  name = type(name) == "string" and name:lower():gsub("%.$", "") or ""
+  return LOOPBACK[name] == true or ends_with(name, ".localhost") or name:find("^127%.[%d.]+$") ~= nil
+    or name:find("^::ffff:127%.") ~= nil or name == "0:0:0:0:0:0:0:1"
+end
+
 local function is_address(host)
   return host:find("^%d+%.%d+%.%d+%.%d+$") ~= nil or host:find(":", 1, true) ~= nil
 end
@@ -1345,10 +1443,16 @@ function M.score(item, c, remembered_id, tried)
   -- The names to look for: the host, and the name that was typed for it. Once ssh has resolved a
   -- typed name to something else, that name is only a nickname ("gitlab" for gitlab.corp.example)
   -- and says nothing about a web address that merely starts with the same word (gitlab.com).
+  -- "localhost" and 127.0.0.1 are shared by every service on this machine (a database in a
+  -- container, a tunnel to another host, a web page under development), so an item saved under
+  -- such a name says nothing about which of them is asking.
   local function usable(name)
-    return type(name) == "string" and name ~= "" and name ~= "this-mac" and name:lower() or nil
+    name = type(name) == "string" and name:lower() or ""
+    if name == "" or name == "this-mac" or is_loopback(name) then return nil end
+    return name
   end
   local host, alias = usable(c.host), usable(c.alias)
+  if is_loopback(c.host) then alias = nil end
   local names = {}
   if host then names[#names + 1] = { name = host } end
   if alias and alias ~= host then names[#names + 1] = { name = alias, nickname = host ~= nil } end
@@ -1359,6 +1463,9 @@ function M.score(item, c, remembered_id, tried)
 
   -- What the item's own URLs say.
   local best, named_url, url_hosts = 0, false, {}
+  local default = ({ ssh = "22", postgres = "5432", mysql = "3306", redis = "6379", mongodb = "27017" })[c.service]
+  local target_port = c.port or default
+  local wrong_port, right_port = false, false
   for _, u in ipairs(type(item.urls) == "table" and item.urls or {}) do
     local _, h = M.split_url(type(u) == "table" and u.href or nil)
     if h then
@@ -1366,7 +1473,11 @@ function M.score(item, c, remembered_id, tried)
       if h:find(".", 1, true) and not is_address(h) then named_url = true end
       -- Asked for by address: an item saved under another address is for another machine.
       if not is_key and host and is_address(host) and is_address(h) and h ~= host then named_url = true end
-      if not is_key then
+      local port = url_port(u.href) or default
+      if not is_key and (h == host or h == alias) then
+        if port ~= target_port then wrong_port = true else right_port = true end
+      end
+      if not is_key and port == target_port then
         for _, n in ipairs(names) do
           local r = relation(n.name, h)
           if n.nickname and r < 60 then r = 0 end
@@ -1384,6 +1495,10 @@ function M.score(item, c, remembered_id, tried)
   -- label ("web", or the "github" of "github.evil.example") is ignored when the item's own
   -- URLs name some other host.
   local elsewhere = named_url and best == 0
+  -- exact: one of the item's own addresses is this host, or its title has the host's name.
+  -- The short name typed for ssh as a word of the title ("mail" for "ssh mail") is weaker: it
+  -- can help order the list, but does not justify preselection.
+  local exact = best >= 60
   -- An API key is not the login of a machine. "Stripe prod API key" is not the item for "ssh prod":
   -- only a full host name or address in its title counts.
   local token = lower(item.category) == "api_credential"
@@ -1394,12 +1509,21 @@ function M.score(item, c, remembered_id, tried)
     local short = first_label(name)
     if words[name] and (full or not (elsewhere or token)) then
       best = math.max(best, 50)
+      if full or (not n.nickname and (is_key or c.service ~= "ssh")) then exact = true end
     elseif words[name] and is_key then
       best = math.max(best, 30) -- named after the key file, but with a web address of its own, or an API key
     elseif full and not address and #short >= 3 and words[short] and not elsewhere then
       best = math.max(best, 30)
+    elseif not full and not is_key and not elsewhere then
+      -- A bare name against a title that has the full name ("web1" and "web1.example.com"):
+      -- close, as it is for a saved address (see relation), but not a match.
+      for w in pairs(words) do
+        if w:sub(1, #name + 1) == name .. "." then best = math.max(best, 25) end
+      end
     end
   end
+  local incompatible = not right_port and (wrong_port or (c.port and c.port ~= default))
+  if incompatible then best, exact = math.min(best, 25), false end
   s = s + best
 
   if type(c.service) == "string" and c.service ~= "" then
@@ -1411,34 +1535,31 @@ function M.score(item, c, remembered_id, tried)
   end
   if item.favorite then s = s + 1 end
 
-  -- Without host evidence an item reaches 106 at most. A match starts at 250, and the item picked
-  -- for this prompt before goes above everything, unless it was just rejected.
-  local match = best >= M.MATCH
-  -- An item saved under another user name is another account on that host: it is listed near
-  -- the top, but it is not the answer to this prompt. The list shows a user name for logins;
-  -- for other kinds of item that line can hold a date, a dash or a host. Only a plain name that
-  -- is not a host of this item counts as a user name, and an e-mail address is left alone: a
-  -- site can know one account by both.
+  local match = best >= M.MATCH and exact
+  local how = exact and "exact" or (best >= M.MATCH and "word") or nil
+  -- Login metadata is a username, including email addresses and names with spaces.
   local other_user = nil
-  if match and user ~= "" and item_user ~= user and item_user:find("^[%w%._%-+\\]+$") and item_user:find("%a")
-     and not url_hosts[item_user] and item_user ~= host and item_user ~= alias then
+  local named = item.category == "LOGIN" or (item_user:find("[%a@]") and not item_user:find(", %d%d%d%d$")
+      and not url_hosts[item_user] and item_user ~= host and item_user ~= alias)
+  if match and user ~= "" and item_user ~= "" and item_user ~= user and named then
     match, other_user = false, item.additional_information
   end
   if match then s = s + 200 end
   if tried and tried[item.id] then
     s = math.min(s, 49)
-  elseif remembered_id and item.id == remembered_id then
-    s = s + 400
+  elseif remembered_id and item.id == remembered_id and not (other_user or incompatible) then
+    s = s + 120
   end
-  return s, match, other_user
+  return s, match, other_user, how, incompatible
 end
 
 function M.rank(items, c, remembered_id, tried)
   local ranked = {}
   for i, item in ipairs(items) do
     if type(item) == "table" and type(item.id) == "string" then
-      local score, match, other_user = M.score(item, c, remembered_id, tried)
-      ranked[#ranked + 1] = { item = item, score = score, match = match, other_user = other_user, order = i }
+      local score, match, other_user, how, incompatible = M.score(item, c, remembered_id, tried)
+      ranked[#ranked + 1] = { item = item, score = score, match = match, other_user = other_user, order = i,
+                              how = how, incompatible = incompatible }
     end
   end
   table.sort(ranked, function(a, b)
@@ -1454,7 +1575,10 @@ end
 -- an item picked somewhere else.
 function M.signature(c, kind)
   if type(c.host) ~= "string" or c.host == "" then return nil end
-  return table.concat({ kind or "password", c.service or "", lower(c.user), c.host:lower() }, "|")
+  if is_loopback(c.host) then return nil end
+  -- Different ports can reach different machines behind a single address.
+  local host = c.host:lower() .. (c.port and ("|port=" .. tostring(c.port)) or "")
+  return table.concat({ kind or "password", c.service or "", lower(c.user), host }, "|")
 end
 
 -- Who the prompt is for, in a few words: "ssh deploy@prod-db", "sudo user sam", "Docker Hub".
@@ -1465,6 +1589,7 @@ function M.describe(c)
     return place, place
   end
   local host = c.host ~= "this-mac" and c.host or nil
+  if host and c.port then host = host .. ":" .. c.port end
   local who = (c.user and host) and (c.user .. "@" .. host) or host or (c.user and ("user " .. c.user)) or nil
   if c.service and who then return c.service .. " " .. who, who end
   return c.service or who, who
@@ -1518,8 +1643,19 @@ end
 -- hold any word, so it is ruled out first.
 local function op_trouble(r)
   local e = lower(r.stderr)
-  if e:find("isn't a field", 1, true) then return nil end
-  if e:find("authorization timeout", 1, true) then return "slow" end
+  -- These quote a name (of an item, of a vault), which can hold any word.
+  if e:find("isn't a field", 1, true) or e:find("isn't a vault", 1, true) or e:find("isn't an item", 1, true) then
+    return nil
+  end
+  -- No account was chosen, or the account option names none. 1Password was not asked for anything.
+  if e:find("multiple accounts for filter", 1, true) or e:find("multiple accounts found matching", 1, true)
+      or e:find("more than one account", 1, true) then return "ambiguous" end
+  if e:find("multiple accounts found", 1, true) then return "accounts" end
+  if e:find("accounts for filter", 1, true) or e:find("account found for filter", 1, true)
+     or e:find("aren't saved on this device", 1, true) then
+    return "account"
+  end
+  if e:find("authorization timeout", 1, true) or e:find("authorization took too long", 1, true) then return "slow" end
   if e:find("dismissed", 1, true) or e:find("denied", 1, true) or e:find("cancel", 1, true)
      or e:find("authorization", 1, true) then
     return "refused"
@@ -1540,7 +1676,24 @@ function M.op_error(r, err)
   local trouble = op_trouble(r)
   if trouble == "slow" then return "1Password approval was not given in time", "Press the key again." end
   if trouble == "refused" then return "1Password approval was cancelled" end
+  if trouble == "ambiguous" then
+    return "More than one 1Password account fits the account option", "Set the account option of op_fill to the ID of the one to use."
+  end
+  if trouble == "accounts" then
+    return "1Password has more than one account", "Set the account option of op_fill to the sign-in address or ID of the one to use."
+  end
+  if trouble == "account" then
+    return "1Password has no account by that name", "Check the account option of op_fill."
+  end
   if trouble == "disconnected" then
+    -- 1Password's own help page: on macOS 27 this answer can also mean that macOS keeps the
+    -- program from reading the app's data, although the integration is turned on.
+    if lower(r.stderr):find("no accounts configured", 1, true) then
+      return "1Password CLI is not connected",
+        'In 1Password: Settings > Developer > turn on "Integrate with 1Password CLI".',
+        { "If it is on, check System Settings > Privacy & Security > Files & Folders",
+          'Turn on "Data shared by 1Password" for Rex there, then restart Rex.' }
+    end
     return "1Password CLI is not connected",
       "Unlock 1Password. In its Settings > Developer, turn on \"Integrate with 1Password CLI\"."
   end
@@ -1614,10 +1767,10 @@ function M.list_items(env, op)
     r, err = list(BASIC_CATEGORIES)
   end
   if not (r and r.ok) then
-    local message, hint = M.op_error(r, err)
+    local message, hint, more = M.op_error(r, err)
     -- Never run, not approved or not connected: no session was opened. Anything else (cut off
     -- by time, another error) can have come after the approval.
-    return nil, message, hint, r ~= nil and op_trouble(r) == nil
+    return nil, message, hint, r ~= nil and op_trouble(r) == nil, more
   end
   local items = decode(r.stdout)
   if not items then return nil, "The 1Password CLI answered with something unexpected", nil, true end
@@ -1654,26 +1807,33 @@ function M.read_secret(env, op, item, kind)
       r, err = op_run(env, { op, "read", "--no-newline", "op://" .. vault .. "/" .. item.id .. "/password" }, 12)
       -- Stop here unless the answer is "this item has no field called password": asking again
       -- after a refused approval would only raise a second approval.
-      if r == nil or r.timed_out or (not r.ok and op_trouble(r)) then return nil, M.op_error(r, err) end
+      if r == nil or r.timed_out or (not r.ok and not lower(r.stderr):find("isn't a field", 1, true)) then
+        return nil, M.op_error(r, err)
+      end
     end
-    if r and r.ok and r.stdout ~= "" then
+    if r and r.ok then
       value = r.stdout
     else
       -- No field called "password": use the item's password field, whatever it is called.
       local j, jerr = op_run(env, { op, "item", "get", item.id, "--format", "json", "--reveal" }, 12)
       if not (j and j.ok) then return nil, M.op_error(j, jerr) end
       local full = decode(j.stdout)
-      local fallback
+      local labels, fallback, passwords = {}, nil, 0
       for _, field in ipairs(full and type(full.fields) == "table" and full.fields or {}) do
-        if type(field) == "table" and type(field.value) == "string" and field.value ~= "" then
+        if type(field) == "table" then
           if field.purpose == "PASSWORD" then
-            value = field.value
-            break
+            passwords, value = passwords + 1, field.value
+          elseif field.type == "CONCEALED" then
+            labels[#labels + 1] = type(field.label) == "string" and field.label:gsub("%c", " "):sub(1, 48) or "unnamed"
+            fallback = field.value
           end
-          if field.type == "CONCEALED" and not fallback then fallback = field.value end
         end
       end
-      value = value or fallback
+      if passwords > 1 or (passwords == 0 and #labels > 1) then
+        return nil, "That item has several possible passwords",
+          passwords > 1 and "Choose an item with one password." or ("Check these fields in 1Password: " .. table.concat(labels, ", "):sub(1, 180))
+      end
+      if passwords == 0 then value = fallback end
     end
   end
 
@@ -1730,10 +1890,12 @@ end
 -- The action ---------------------------------------------------------------------------------
 
 -- Shows a message in the command palette and returns it as the action's result.
-function M.tell(env, message, hint, headline)
+function M.tell(env, message, hint, headline, more)
+  local rows = { { id = "ok", title = message, subtitle = hint or "Return closes this", icon = "gear" } }
+  if more then rows[2] = { id = "help", title = more[1], subtitle = more[2], icon = "gear" } end
   env.pick{
     title = headline or "Nothing was typed",
-    items = { { id = "ok", title = message, subtitle = hint or "Return closes this", icon = "gear" } },
+    items = rows,
     timeout = 30,
   }
   return { typed = false, reason = message }
@@ -1814,9 +1976,18 @@ end
 -- answered" and "asked again, so the last answer was wrong" from a new prompt.
 M.last_fill = {}
 
--- What programs print when they turn an answer down.
-local REFUSAL_WORDS = { "denied", "incorrect", "try again", "authentication fail", "sorry", "unauthorized",
-                        "bad pass", "wrong pass", "invalid", "login failed" }
+local BLAME_SECONDS = 180
+-- What programs print when they turn an answer down (Lua patterns, lowercase). "denied",
+-- "invalid" and "unauthorized" alone are not in the list: a command that ran after a good answer
+-- says them too ("scp: ...: Permission denied", "ERROR: invalid input syntax", a welcome text
+-- that warns against "unauthorized access"). ssh's last word is "Permission denied (password).",
+-- a registry's is: Get "https://ghcr.io/v2/": denied: denied
+local REFUSAL_WORDS = { "permission denied %(%a", "access denied", "\": denied", "logon denied", "incorrect",
+                        "try again", "authentication fail", "sorry", "unauthorized:", "401 unauthorized",
+                        "bad pass", "wrong pass", "wrongpass", "invalid username", "invalid user name",
+                        "invalid password", "invalid credentials", "invalid login", "login failed",
+                        "permission denied, please", "nochmal probieren", "essayez de nouveau",
+                        "pruebe otra vez", "tente novamente", "попробуйте ещё раз", "请重试", "また試してください" }
 
 -- What the program said to the last fill, read from the screen: the text between the prompt that
 -- was filled and the line that is last now.
@@ -1824,34 +1995,45 @@ local REFUSAL_WORDS = { "denied", "incorrect", "try again", "authentication fail
 --   "refused"  it starts with a complaint ("Sorry, try again.", "Permission denied, ...")
 --   "other"    it starts with something else, so the answer was taken
 --   nil        the prompt that was filled is no longer in the part of the screen that was read
+-- The second result is the number of lines with text between that prompt and the line that is
+-- last now (counted up to 9).
 local function answer_to_fill(last, snap)
   if type(last.tail) ~= "string" or last.tail == "" or type(snap.upper) ~= "string" then return nil end
-  local _, stop = snap.upper:find(last.tail, 1, true)
+  -- The last place the saved text is found at: a script that prints the same lines on every run
+  -- leaves older copies of it further up.
+  local start, stop
+  local from = 1
+  while true do
+    local a, b = snap.upper:find(last.tail, from, true)
+    if not a then break end
+    start, stop, from = a, b, a + 1
+  end
   if not stop then return nil end
-  local lines = 0
+  -- A saved tail of under 512 bytes was all the text the pane had, so it sits where the text
+  -- starts. Found anywhere else, it is the same command run again later, after the prompt that
+  -- was filled has scrolled out of what is read.
+  if #last.tail < 512 and start ~= 1 then return nil end
+  local lines, refused = 0, false
   for line in snap.upper:sub(stop + 1):gmatch("[^\n]+") do
     if line:find("%S") then
       lines = lines + 1
-      local l = lower(line)
-      for _, word in ipairs(REFUSAL_WORDS) do
-        if l:find(word, 1, true) then return "refused" end
+      if lines <= 4 and not refused then
+        local l = lower(line)
+        for _, word in ipairs(REFUSAL_WORDS) do
+          if l:find(word) then refused = true end
+        end
       end
-      if lines == 4 then return "other" end
+      if lines == 9 then break end
     end
   end
-  return lines == 0 and "quiet" or "other"
+  return refused and "refused" or (lines == 0 and "quiet" or "other"), lines
 end
 
-function M.run(ctx, env)
+local active
+local function fill_prompt(ctx, env, owner)
   env = M.with_clock(env or M.default_env())
   local o = M.options
 
-  -- A courtesy check, not a lock. ctx.origin is whatever the caller reported, and any program that
-  -- can reach the Rex server can report "key". The consent that counts is 1Password's own approval.
-  if not o.allow_cli and ctx.origin ~= "key" and ctx.origin ~= "palette" then
-    error("op_fill is meant to be started by a person, with its key or from the command palette"
-      .. " (set allow_cli = true to allow rex do)", 0)
-  end
   local block_id = ctx.block_id
   if not block_id then return M.tell(env, "No terminal is focused") end
 
@@ -1869,7 +2051,7 @@ function M.run(ctx, env)
 
   -- Decide what, if anything, may be typed here.
   local kind = c.kind
-  local unverified = false
+  local unverified = c.unverified or false
   if snap.tier == "shell" or (snap.tier == "raw" and c.shell_alone) then
     return M.tell(env, "This is a shell prompt, not a password prompt")
   elseif snap.tier == "echo" then
@@ -1877,7 +2059,7 @@ function M.run(ctx, env)
       return M.tell(env, "This prompt shows what is typed", "So it isn't asking for a password.")
     end
   elseif snap.tier == "hidden" then
-    if kind ~= "otp" then kind = "password" end
+    if kind ~= "otp" and kind ~= "username" then kind = "password" end
   else
     -- raw or unknown: Rex can't see whether typing is hidden, as inside an ssh session.
     unverified = true
@@ -1921,19 +2103,16 @@ function M.run(ctx, env)
   local HEADS_UP = "1Password may not ask for approval at the next fill"
   local HEADS_UP_HINT = "Signing out did not finish. Lock 1Password to close it."
 
-  local items, list_error, list_hint, list_open = M.list_items(env, op)
+  local items, list_error, list_hint, list_open, more = M.list_items(env, op)
   if not items then
-    -- Message first: when op is not answering, signing out would hang too.
-    local out = M.tell(env, list_error, list_hint)
-    -- list_open: 1Password may have been approved before the list failed.
-    if o.lock_after_fill and not M.sign_out(env, op) and list_open then
-      M.tell(env, HEADS_UP, HEADS_UP_HINT, "Heads up")
-    end
+    -- Close any approval before displaying an error that waits for input.
+    local failed = o.lock_after_fill and not M.sign_out(env, op) and list_open
+    local out = M.tell(env, list_error, list_hint, nil, more)
+    if failed then M.tell(env, HEADS_UP, HEADS_UP_HINT, "Heads up") end
     return out
   end
 
-  -- From here on an op session may be open. With lock_after_fill, no way out below leaves it
-  -- open. (Called before each return, not from a pcall: rex.ui prompts do not work inside pcall.)
+  -- Attempt sign-out on each exit. Rex UI prompts cannot yield inside pcall.
   local locked = nil -- nil until a sign-out was tried
   local function lock()
     if locked == nil then locked = not o.lock_after_fill or M.sign_out(env, op) end
@@ -1951,11 +2130,8 @@ function M.run(ctx, env)
 
   local state = o.remember and M.load_state() or { remembered = {} }
   -- Nothing is marked, typed on one Return or remembered on the strength of a claim.
-  local trusted = not c.conflict and not c.doubt
-  -- A pick is remembered only for a prompt Rex could verify, or one whose own text names the
-  -- service or host: inside an ssh session a bare "Password:" could be su, docker login or anything.
-  local signature = nil
-  if trusted and (not unverified or c.named) then signature = M.signature(c, kind) end
+  local trusted = not c.conflict and not c.doubt and not unverified
+  local signature = trusted and M.signature(c, kind) or nil
   local remembered_id = signature and state.remembered[signature] or nil
 
   -- A hidden prompt that names no machine (mysql -u root -p, psql with PGHOST set, sudo started by
@@ -1984,28 +2160,36 @@ function M.run(ctx, env)
   -- the answer was taken: psql asking again after \c is a new question. A one-time code asked for
   -- again wants the same item's next code.
   local tried = {}
-  if last and not repeated and kind ~= "otp" then
-    local answer = answer_to_fill(last, snap)
-    local same_job = pid ~= nil and last.job_key == c.job_key
-    local same = same_job and M.same_asker(last.snap, snap)
-    local again = same and (answer == "refused" or (answer == "quiet" and c.job_key ~= nil))
-    local reworded = same_job and last.pid == pid and last.snap.tier == snap.tier and answer == "quiet"
-      and lower(snap.line):find("try again", 1, true) ~= nil
-    local elsewhere = not same and last.key ~= nil and last.key == (signature or loose) and answer == "refused"
-    if again or reworded or elsewhere then
-      tried = last.tried
-      for _, key in ipairs({ signature or false, loose or false }) do
-        if key and state.remembered[key] and tried[state.remembered[key]] then
-          state.remembered[key] = nil
-          if o.remember then M.save_state(state) end
+  -- The last fill, and the one before it when that answered another question: git asks for the
+  -- user name again between a refused password and the next password prompt.
+  for _, fill in ipairs((last and not repeated and kind ~= "otp") and { last, last.before or false } or {}) do
+    -- A question that follows a refusal follows it soon. A fill of minutes ago was taken, whatever
+    -- the screen shows under it by now (a greeting with "unauthorized" in it, a later mistake).
+    if fill and not next(tried) and os.time() - (fill.at or 0) <= BLAME_SECONDS then
+      local answer, between = answer_to_fill(fill, snap)
+      local same_job = pid ~= nil and fill.job_key == c.job_key
+      local same = same_job and M.same_asker(fill.snap, snap)
+      -- The same program asks again right under its complaint; further down, the word belongs
+      -- to what a command printed.
+      local again = same and ((answer == "refused" and between <= 4) or (answer == "quiet" and c.job_key ~= nil))
+      local reworded = same_job and fill.pid == pid and fill.snap.tier == snap.tier and answer == "quiet"
+        and lower(snap.line):find("try again", 1, true) ~= nil
+      local elsewhere = not same and fill.key ~= nil and fill.key == (signature or loose) and answer == "refused"
+      if again or reworded or elsewhere then
+        tried = fill.tried
+        for _, key in ipairs({ signature or false, loose or false }) do
+          if key and state.remembered[key] and tried[state.remembered[key]] then
+            state.remembered[key] = nil
+            if o.remember then M.save_state(state) end
+          end
         end
+        if remembered_id and tried[remembered_id] then remembered_id = nil end
+        if usual_id and tried[usual_id] then usual_id = nil end
       end
-      if remembered_id and tried[remembered_id] then remembered_id = nil end
-      if usual_id and tried[usual_id] then usual_id = nil end
     end
   end
 
-  -- The item used last at a prompt without a host is ranked first, but never typed on one Return.
+  -- Hostless picks help order the list but cannot be typed on one Return.
   local ranked = M.rank(items, c, remembered_id or usual_id, tried)
   -- How many items are saved for this host, the one that was just rejected included; and how
   -- many are saved for it under another user name.
@@ -2015,12 +2199,12 @@ function M.run(ctx, env)
     if entry.other_user then others, other_user = others + 1, entry.other_user end
   end
   local choices, by_id = {}, {}
-  -- Return on the first row types an item only when that is a sure thing: it was picked for this
-  -- prompt before, or it is the one item saved for exactly this host. Otherwise the first row says
-  -- why not, and an item has to be picked by hand.
+  -- Keep a notice above the items unless a unique match or a remembered pick qualifies.
   local first = ranked[1]
-  local sure = first ~= nil and trusted and not tried[first.item.id]
-    and (first.item.id == remembered_id or (first.match and matches == 1))
+  -- A short SSH name in a title alone can help order the list.
+  local by_word = first ~= nil and first.how == "word" and first.item.id ~= remembered_id
+  local sure = first ~= nil and trusted and not first.other_user and not first.incompatible and not tried[first.item.id]
+    and (first.item.id == remembered_id or (first.match and matches == 1 and not by_word))
   if not sure then
     local host = type(c.host) == "string" and c.host ~= "" and c.host ~= "this-mac" and (c.place or c.host) or nil
     local notice = "No sure match for this prompt"
@@ -2032,16 +2216,18 @@ function M.run(ctx, env)
       notice = "No sure match for this prompt"
     elseif matches > 1 then
       notice = "More than one saved item fits this prompt"
+    elseif by_word and type(c.alias) == "string" then
+      notice = "Only the name " .. c.alias .. " fits: check the item below"
     elseif c.service == "ssh-key" and c.host then
       notice = "No sure match for the key " .. c.host
     elseif host and matches == 0 and others == 1 then
       notice = "The item saved for " .. host .. " is for another user (" .. other_user .. ")"
     elseif host and matches == 0 and others > 1 then
       notice = "The items saved for " .. host .. " are for other users"
-    elseif host then
-      notice = "No sure match for " .. host
     elseif usual_id then
       notice = "This prompt names no server: check the item below"
+    elseif host then
+      notice = "No sure match for " .. host
     end
     choices[1] = {
       id = NONE,
@@ -2095,6 +2281,13 @@ function M.run(ctx, env)
 
   local secret, read_error, read_hint = M.read_secret(env, op, item, kind)
   if not secret then return leave(nil, read_error, read_hint) end
+  -- Inside a session the ssh on this machine reads "~" at the start of a line as its escape
+  -- character: "~." ends the session, "~~" drops one of the two, and neither reaches the prompt.
+  if unverified and secret:sub(1, 1) == "~" then
+    secret = nil
+    return leave(nil, "This value starts with ~, which ssh takes as a command key",
+      "Check the terminal escape settings and enter it manually.")
+  end
   -- Nothing more is needed from 1Password. End its session now, before the looks at the terminal:
   -- a pane on a far server can keep those waiting until Rex ends this action without a word.
   lock()
@@ -2128,18 +2321,34 @@ function M.run(ctx, env)
     return leave(nil, "The prompt changed while you were choosing", "Press the key again.")
   end
 
+  -- The key was pressed twice: another run of this action typed here while this one was waiting
+  -- for 1Password or for the list. This prompt has its answer already.
+  if active ~= owner or M.last_fill[block_id] ~= last then
+    secret = nil
+    return leave(nil, "This prompt was filled a moment ago", "Press the key again if it still asks.")
+  end
+  -- Written down before the typing, not after it: typing into a pane on a far server takes a
+  -- while, and a second run must not get past the check above in that time.
+  now.upper = nil
+  local previous
+  if last and last.key ~= (signature or loose) then
+    previous = { pid = last.pid, tail = last.tail, snap = last.snap, tried = last.tried, job_key = last.job_key,
+               key = last.key, at = last.at }
+  end
+  local fill = { pid = now.fg and now.fg.pid, tail = now.tail, snap = now, tried = tried,
+                 job_key = c.job_key, key = signature or loose, before = previous, at = os.time() }
+  M.last_fill[block_id] = fill
+
   local data = secret .. (o.press_enter and "\r" or "")
   local written, write_error = env.call(TERM, "write", { block_id = block_id, data = data })
   secret, data = nil, nil
   if not written then
+    if M.last_fill[block_id] == fill then M.last_fill[block_id] = last end
     if write_error == "out of time" then return leave(nil, "That took too long", "Press the key again.") end
     return leave(nil, "Rex could not type into the terminal", tostring(write_error))
   end
 
   tried[item.id] = true
-  now.upper = nil
-  M.last_fill[block_id] = { pid = now.fg and now.fg.pid, tail = now.tail, snap = now, tried = tried,
-                            job_key = c.job_key, key = signature or loose }
   if o.remember and (signature or loose) then
     state.remembered[signature or loose] = item.id
     M.save_state(state)
@@ -2147,14 +2356,44 @@ function M.run(ctx, env)
   return leave({ typed = true, kind = kind, item = item.title })
 end
 
+-- Rex UI calls yield and cannot be wrapped in pcall. Allow recovery after the
+-- combined action and picker timeouts. A superseded action cannot write.
+function M.run(ctx, env)
+  if not M.options.allow_cli and ctx.origin ~= "key" and ctx.origin ~= "palette" then
+    error("op_fill is meant to be started by a person, with its key or from the command palette"
+      .. " (set allow_cli = true to allow rex do)", 0)
+  end
+  local now = os.time()
+  if active and now < active.until_time then
+    return { typed = false, reason = "A 1Password fill is already in progress" }
+  end
+  local owner = { until_time = now + 360 }
+  active = owner
+  local result = fill_prompt(ctx, env, owner)
+  if active == owner then active = nil end
+  return result
+end
+
 -- The names M.setup takes. A misspelt one (tags for tag) would otherwise be dropped without a
 -- word, and every item would stay on offer.
-local OPTION_NAMES = set("op op_env account vault tag state_file")
+local OPTION_NAMES = set("op op_env account vault tag state_file ssh_config")
 for option_name in pairs(M.options) do OPTION_NAMES[option_name] = true end
 
 function M.setup(options)
   for k in pairs(options or {}) do
-    if not OPTION_NAMES[k] then error("op_fill: there is no option called " .. tostring(k), 2) end
+    if not OPTION_NAMES[k] then error("op_fill: there is no option called " .. tostring(k) .. " (in the setup{...} call in your init.lua)", 0) end
+  end
+  for k, v in pairs(options or {}) do
+    if k == "key" and v ~= false and (type(v) ~= "string" or v == "") then
+      error("op_fill: key must be a shortcut or false (in the setup{...} call in your init.lua)", 0)
+    end
+    if k == "ssh_config" and (type(v) ~= "string" or not v:match("^/[^%s]+$")) then
+      error("op_fill: ssh_config must be an absolute path without spaces (in the setup{...} call in your init.lua)", 0)
+    end
+    if k ~= "key" and type(M.options[k]) == "boolean" and type(v) ~= "boolean" then
+      error("op_fill: the option " .. k .. " takes true or false, not " .. (type(v) == "string" and string.format("%q", v) or tostring(v))
+        .. " (in the setup{...} call in your init.lua)", 0)
+    end
   end
   for k, v in pairs(options or {}) do M.options[k] = v end
   rex.action{

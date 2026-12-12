@@ -1,3 +1,5 @@
+-- Copyright 2026 Yossi Elkrief (MaTriXy)
+-- SPDX-License-Identifier: Apache-2.0
 -- End-to-end tests for op_fill against a real Rex terminal, with a stand-in for the op CLI and
 -- a scripted answer in place of the command palette (scripts can't show rex.ui prompts).
 --
@@ -147,33 +149,35 @@ local function reset(options)
 end
 local ctx = { block_id = B, origin = "key" }
 
--- 1. ssh-style hidden prompt: the item for that host is first, typed with one Return, never shown
+-- 1. Python imitating ssh requires a manual pick and never saves it
 reset()
 check("1 prompt is hidden", start_prompt("hidden", "ssh"), true)
-local env = env_with(first_item)
+local actual_program = fg_name()
+local env = env_with(id_titled("Production DB host"))
 local out = M.run(ctx, env)
 check("1 typed", out.typed, true)
 check("1 one list and no other question", #env.picks, 1)
-check("1 title names the destination", env.picks[1].title, "Type password for ssh deploy@prod-db.example.com")
-check("1 the item for this host is first", env.picks[1].items[1].title, "Production DB host")
-check("1 it is marked", env.picks[1].items[1].detail, "match")
+check("1 title names the destination", env.picks[1].title, "Can't verify this prompt. Type password inside " .. actual_program)
+check("1 the first row is a notice", env.picks[1].items[1].id, "op_fill:none")
+check("1 no ssh match", row(env.picks[1], "Production DB host").detail, nil)
 check("1 the same user on another host is not marked", row(env.picks[1], "Zebra forum").detail, nil)
 check("1 program received the password", got_sha(), sha_of("S3cr3t-prod-db!"))
 check("1 password is not on screen", screen():find("S3cr3t", 1, true), nil)
 check("1 password is not on an op command line", read_file(LOG):find("S3cr3t", 1, true), nil)
-check("1 choice remembered by host", read_file(STATE):find("password|ssh|deploy|prod-db.example.com", 1, true) ~= nil, true)
+check("1 no remembered choice", read_file(STATE), "")
 check("1 the op session was ended", logged("signout"), true)
 
--- 2. same prompt again: the remembered item is on top even if another was chosen ---------------
+-- 2. an imitation must not recall an old pick ---------------
 check("2 prompt is hidden", start_prompt("hidden", "ssh"), true)
 local f = io.open(STATE, "w")
 f:write(rex.json.encode({ remembered = { ["password|ssh|deploy|prod-db.example.com"] = "mac1aaaaaaaaaaaaaaaaaaaaaa" } }))
 f:close()
 env = env_with(first_item)
 out = M.run(ctx, env)
-check("2 remembered item first", env.picks[1].items[1].title, "MacBook login")
-check("2 remembered item labelled", env.picks[1].items[1].detail, "last used")
-check("2 program received that item's password", got_sha(), sha_of("mac-login-pw"))
+check("2 saved item ignored", env.picks[1].items[1].id, "op_fill:none")
+check("2 no match label", row(env.picks[1], "MacBook login").detail, nil)
+check("2 Return alone writes nothing", out.typed, false)
+check("2 still waiting", hidden_now(), true)
 
 -- 3. shell prompt: refuse, type nothing --------------------------------------------------------
 reset()
@@ -227,7 +231,7 @@ env = env_with(function(request, n)
     send("\003") -- the person, or a timeout, ends the prompt while the list is open
     wait_for(at_shell, 5)
     rex.sleep(0.3)
-    return request.items[1].id
+    return id_titled("Production DB host")(request)
   end
   return "ok"
 end)
@@ -251,10 +255,10 @@ check("8 program received the code", got_sha(), sha_of("123456"))
 -- 9. username prompt ---------------------------------------------------------------------------
 reset()
 check("9 prompt echoes", start_prompt("visible", "gituser"), true)
-env = env_with(first_item)
+env = env_with(id_titled("GitHub"))
 out = M.run(ctx, env)
 check("9 typed a username", out.kind, "username")
-check("9 github item first", env.picks[1].items[1].title, "GitHub")
+check("9 a Python prompt needs a manual choice", env.picks[1].items[1].id, "op_fill:none")
 check("9 program received the username", got_sha(), sha_of("octo"))
 check("9 no password was read", logged("/password") or logged("--reveal") or logged("--otp"), false)
 
@@ -302,7 +306,7 @@ check("12 with allow_cli it runs (and refuses the shell prompt)", out.reason, "T
 -- 13. press_enter=false leaves the prompt waiting, and a second request does not type twice ------
 reset({ press_enter = false })
 check("13 prompt is hidden", start_prompt("hidden", "ssh"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("13 typed", out.typed, true)
 rex.sleep(0.4)
@@ -317,7 +321,7 @@ check("13 program received the password once", got_sha(), sha_of("S3cr3t-prod-db
 -- 14. lock_after_fill=false leaves the op session open -------------------------------------------
 reset({ lock_after_fill = false })
 check("14 prompt is hidden", start_prompt("hidden", "ssh"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("14 typed", out.typed, true)
 check("14 no sign-out", logged("signout"), false)
@@ -332,9 +336,9 @@ check("15 prompt is hidden", start_prompt("hidden", "ssh", true), true)
 local _, long = screen_end()
 check("15 the screen text is longer than one reply", long, true)
 check("15 last line is the prompt", (M.last_line({ call = rex.block.call }, B)), "deploy@prod-db.example.com's password:")
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
-check("15 title names the destination", env.picks[1].title, "Type password for ssh deploy@prod-db.example.com")
+check("15 title names the destination", env.picks[1].title, "Can't verify this prompt. Type password inside " .. actual_program)
 check("15 typed", out.typed, true)
 check("15 program received the password", got_sha(), sha_of("S3cr3t-prod-db!"))
 
@@ -345,7 +349,7 @@ send("python3 -c 'print((\"<&>\" * 30 + \"\\n\") * 400 + \"END-OF-NOISE\")'\r")
 wait_for(function() return screen_end():find("END-OF-NOISE\n", 1, true) ~= nil end, 8)
 check("16 prompt is hidden", start_prompt("hidden", "ssh", true), true)
 check("16 last line is the prompt", (M.last_line({ call = rex.block.call }, B)), "deploy@prod-db.example.com's password:")
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("16 typed", out.typed, true)
 check("16 program received the password", got_sha(), sha_of("S3cr3t-prod-db!"))
@@ -356,7 +360,7 @@ check("17 prompt is hidden", start_prompt("hidden", "lookalike"), true)
 env = env_with(first_item)
 out = M.run(ctx, env)
 check("17 nothing typed", out.typed, false)
-check("17 first row says so", env.picks[1].items[1].title, "No sure match for prod-db.attacker.example")
+check("17 first row says so", env.picks[1].items[1].title, "Check which program is asking before choosing an item")
 check("17 the real host's item is not marked", row(env.picks[1], "Production DB host").detail, nil)
 rex.sleep(0.3)
 check("17 the prompt is still waiting", hidden_now(), true)
@@ -364,7 +368,7 @@ check("17 the prompt is still waiting", hidden_now(), true)
 -- 18. the password is rejected and the program asks again: don't offer the same item first -------
 reset()
 check("18 prompt is hidden", start_prompt("retry", "ssh"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("18 first answer typed", out.typed, true)
 check("18 program received it", got_sha("FIRST"), sha_of("S3cr3t-prod-db!"))
@@ -385,16 +389,15 @@ check("18 program received that one", got_sha(), sha_of("mac-login-pw"))
 -- 18b. a program that asks twice for different things is run twice: the second is a new question
 reset()
 check("18b prompt is hidden", start_prompt("hidden", "ssh"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("18b first run typed", out.typed, true)
 got_sha()
 check("18b the same prompt from a new process", start_prompt("hidden", "ssh", true), true)
 env = env_with(first_item)
 out = M.run(ctx, env)
-check("18b the remembered item is first", env.picks[1].items[1].title .. "/" .. tostring(env.picks[1].items[1].detail),
-  "Production DB host/last used")
-check("18b typed with one Return", out.typed, true)
+check("18b a new process still requires a manual choice", env.picks[1].items[1].id, "op_fill:none")
+check("18b Return alone does nothing", out.typed, false)
 
 -- 19. the program asks again while the list is open: nothing is typed into the new prompt --------
 reset()
@@ -404,7 +407,7 @@ env = env_with(function(request, n)
     send("typed-by-hand\r") -- the person answers by hand while the list is open; it is rejected
     wait_for(function() return screen_end():find("Permission denied", 1, true) ~= nil and hidden_now() end, 5)
     rex.sleep(0.2)
-    return request.items[1].id
+    return id_titled("Production DB host")(request)
   end
   return "ok"
 end)
@@ -417,7 +420,7 @@ check("19 the second prompt is still waiting", hidden_now(), true)
 -- 20. an op that sees no account until it is told to ask the 1Password app (recent macOS) --------
 reset({ op_env = { FAKE_OP_SHY = "1" } })
 check("20 prompt is hidden", start_prompt("hidden", "ssh"), true)
-env = env_with(first_item)
+env = env_with(id_titled("Production DB host"))
 out = M.run(ctx, env)
 check("20 typed", out.typed, true)
 check("20 one list and no message", #env.picks, 1)
